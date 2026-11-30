@@ -403,13 +403,19 @@ export function valuationPercentile(
 ): ValuationPercentile {
   const minSamples = opts.minSamples ?? 60
   const base: ValuationPercentile = { ok: false, metric: opts.metric, windowDays: opts.windowDays, samples: 0, computedLocally: true }
-  const dated = history.filter((p) => /^\d{4}-\d{2}-\d{2}$/.test(p.date)).sort((a, b) => a.date.localeCompare(b.date))
+  const validDay = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+    const date = new Date(`${value}T00:00:00Z`)
+    return Number.isFinite(date.valueOf()) && date.toISOString().slice(0,10) === value
+  }
+  if (!Number.isFinite(opts.windowDays) || opts.windowDays < 1 || !Number.isSafeInteger(minSamples) || minSamples < 1 || (opts.asOf && !validDay(opts.asOf))) return { ...base, reason: '分位窗口、样本要求或截止日期无效' }
+  const dated = history.filter((p) => validDay(p.date)).sort((a, b) => a.date.localeCompare(b.date))
   const asOf = opts.asOf
   const latest = asOf ? dated.filter((p) => p.date <= asOf).at(-1) : dated.at(-1)
   if (!latest) return { ...base, reason: '无有效历史数据' }
   const cutoff = new Date(`${latest.date}T00:00:00Z`)
   cutoff.setUTCDate(cutoff.getUTCDate() - opts.windowDays)
-  const window = dated.filter((p) => p.date >= cutoff.toISOString().slice(0, 10))
+  const window = dated.filter((p) => p.date >= cutoff.toISOString().slice(0, 10) && p.date <= latest.date)
     .map((p) => ({ date: p.date, value: p.value }))
     .filter((p): p is { date: string; value: number } => p.value !== undefined && Number.isFinite(p.value) && p.value > 0)
   const value = latest.value

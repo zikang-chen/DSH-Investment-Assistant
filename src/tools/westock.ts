@@ -3,6 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { FinanceDataService } from '../data/service.js'
 import { westockCapabilityCatalog } from '../data/westock-capabilities.js'
+import { annotateEtfNav } from '../data/etf-nav.js'
 
 /**
  * WeStock 能力工具集。
@@ -154,7 +155,17 @@ export function registerWestockTools(ctx: Context, finance: FinanceDataService) 
         for (const cap of caps) {
           last = await callCap(finance, cap, payload, exec.signal)
           const ok = !(last && typeof last === 'object' && (last as { ok?: boolean }).ok === false)
-          if (ok) return last
+          if (ok) {
+            // 净值表可能重复上一日净值；此时同行的收盘价/净值隐含溢价是假溢价。
+            if (spec.capability === 'etf_nav' && last && typeof last === 'object') {
+              const rows = (last as { rows?: unknown }).rows
+              const annotated = annotateEtfNav(rows)
+              return asJson({ ...(last as object), rows: annotated.rows, navAsOf: annotated.navAsOf, priceAsOf: annotated.priceAsOf,
+                warnings: annotated.warnings,
+                note: 'nav 是源披露单位净值，closePrice 是收盘价；隐含溢价只在净值非重复值且同日时给，非 IOPV，不能单独作套利或买卖依据。' })
+            }
+            return last
+          }
         }
         return last
       },

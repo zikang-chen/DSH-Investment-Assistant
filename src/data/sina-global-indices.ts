@@ -12,6 +12,7 @@
  */
 
 import { httpGetJson, httpGetText } from './http.js'
+import { globalQuoteMeta, globalSourceTime } from './metric.js'
 import {
   GLOBAL_INDICES_TIMEOUT_MS,
   GLOBAL_INDEX_DEFS,
@@ -79,6 +80,13 @@ function pctFrom(price: number | null, base: number | null): { change: number | 
 /** 保留 4 位小数：国债收益率这类量级小，2 位会把涨跌抹成 0。展示层再按需格式化。 */
 const round2 = (v: number | null): number | null => (v === null ? null : Math.round(v * 10000) / 10000)
 
+/** 严格验证源日期与时钟；不存在日期/24:00不做Date自动进位。 */
+function sinaClock(date: string, time: string): string | null {
+  const stamp = `${date}T${time}+08:00`
+  const parsed = globalSourceTime(stamp)
+  return parsed === null ? null : new Date(parsed).toISOString()
+}
+
 /**
  * 按新浪各接口的字段顺序解析一行。返回 null 表示「该 symbol 的数据为空」。
  * 每个分支都注明字段位置，避免把不同接口的列混用。
@@ -96,7 +104,7 @@ export function parseSinaQuote(symbol: string, fields: string[]): {
   // gb_* 的 [3] 为新浪显示时间（北京时间），[25]另含美国本地时区文本。
   if (symbol.startsWith('gb_')) {
     const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(fields[3] ?? '')
-    const asOf = match ? new Date(`${match[1]}T${match[2]}+08:00`).toISOString() : null
+    const asOf = match ? sinaClock(match[1]!, match[2]!) : null
     return { name: fields[0], price: num(fields[1]), changePct: num(fields[2]), change: num(fields[4]), asOf }
   }
 
@@ -110,7 +118,7 @@ export function parseSinaQuote(symbol: string, fields: string[]): {
     const date = fields[17]?.replaceAll('/', '-') ?? ''
     const time = fields[18] ?? ''
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}:\d{2}$/.test(time)
-      ? new Date(`${date}T${time}+08:00`).toISOString() : null
+      ? sinaClock(date, time) : null
     return { name: fields[1], price: num(fields[6]), change: num(fields[7]), changePct: num(fields[8]), asOf }
   }
 
@@ -119,7 +127,7 @@ export function parseSinaQuote(symbol: string, fields: string[]): {
     const date = fields[30] ?? ''
     const time = fields[31] ?? ''
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}:\d{2}$/.test(time)
-      ? new Date(`${date}T${time}+08:00`).toISOString() : null
+      ? sinaClock(date, time) : null
     const price = num(fields[3])
     const prev = num(fields[2])
     const { change, pct } = pctFrom(price, prev)
@@ -134,7 +142,7 @@ export function parseSinaQuote(symbol: string, fields: string[]): {
     const date = fields[12] ?? ''
     const time = fields[6] ?? ''
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}:\d{2}$/.test(time)
-      ? new Date(`${date}T${time}+08:00`).toISOString() : null
+      ? sinaClock(date, time) : null
     return { name: fields[13], price, change: round2(change), changePct: round2(pct), asOf, derivedFrom: 'prevSettle' }
   }
 
@@ -146,7 +154,7 @@ export function parseSinaQuote(symbol: string, fields: string[]): {
     const date = fields[10] ?? ''
     const time = fields[0] ?? ''
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}:\d{2}$/.test(time)
-      ? new Date(`${date}T${time}+08:00`).toISOString() : null
+      ? sinaClock(date, time) : null
     return { name: fields[9], price, change: round2(change), changePct: round2(pct), asOf, derivedFrom: 'prevClose' }
   }
 
@@ -156,8 +164,8 @@ export function parseSinaQuote(symbol: string, fields: string[]): {
     const time = fields[7] ?? ''
     const stamp = num(fields[5])
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}:\d{2}$/.test(time)
-      ? new Date(`${date}T${time}+08:00`).toISOString()
-      : stamp !== null && stamp > 0 ? new Date(stamp * 1000).toISOString() : null
+      ? sinaClock(date, time)
+      : stamp !== null && stamp > 0 && Number.isFinite(new Date(stamp * 1000).getTime()) ? new Date(stamp * 1000).toISOString() : null
     return { name: fields[0], price: num(fields[1]), change: num(fields[2]), changePct: num(fields[3]), asOf }
   }
 
@@ -186,7 +194,7 @@ export function buildSinaGlobalRows(text: string, defs: readonly GlobalIndexDef[
       continue
     }
     const age = parsed.asOf ? Date.parse(at) - Date.parse(parsed.asOf) : NaN
-    if (!Number.isFinite(age) || age > 7 * 86400_000 || age < -86400_000) {
+    if (!Number.isFinite(age) || age > 7 * 86400_000 || age < 0) {
       failed++
       rows.push({ secid: def.secid, code: def.code, name: def.name, region: def.region,
         price: null, changePct: null, change: null, asOf: parsed.asOf, source: SINA_GLOBAL_SOURCE,
@@ -206,7 +214,7 @@ export function buildSinaGlobalRows(text: string, defs: readonly GlobalIndexDef[
       ...(parsed.derivedFrom ? { derivedFrom: parsed.derivedFrom } : {}),
     })
   }
-  return { rows, failed }
+  return { rows: rows.map(row => ({ ...row, fetchedAt: at, meta: globalQuoteMeta(row.secid, row.asOf, at, Date.parse(at), row.source) })), failed }
 }
 
 /**
@@ -241,7 +249,8 @@ export async function fetchUs10yFromDailyHistory(options: { signal?: AbortSignal
       price,
       change: round2(change),
       changePct: round2(Number.isFinite(prevClose) && prevClose !== 0 && change !== null ? (change / prevClose) * 100 : null),
-      asOf: /^\d{4}-\d{2}-\d{2}$/.test(last[0] ?? '') ? new Date(`${last[0]}T00:00:00+08:00`).toISOString() : null,
+      // 日线只提供交易日，不虚构午夜为真实行情时间。
+      asOf: /^\d{4}-\d{2}-\d{2}$/.test(last[0] ?? '') ? last[0]! : null,
     }
   } catch {
     return null
@@ -271,7 +280,9 @@ export async function fetchSinaGlobalIndices(
   if (us10y && us10y.price === null) {
     const filled = await fetchUs10yFromDailyHistory(options)
     if (filled) {
-      Object.assign(us10y, { ...filled, source: 'eastmoney-push2his-daily', error: undefined })
+      const fetchedAt = new Date().toISOString()
+      Object.assign(us10y, { ...filled, fetchedAt, source: 'eastmoney-push2his-daily',
+        meta: globalQuoteMeta(us10y.secid, filled.asOf, fetchedAt, Date.parse(fetchedAt), 'eastmoney-push2his-daily'), error: undefined })
       delete (us10y as { error?: string }).error
       return { rows, failed: rows.filter((row) => row.price === null).length }
     }

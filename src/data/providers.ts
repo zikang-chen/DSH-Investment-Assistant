@@ -19,6 +19,7 @@ import {
   type HttpGetOptions,
 } from './http.js'
 import { DEFAULT_INDEX_CODES, westockProviders } from './westock.js'
+import { fundNavDay } from './fund-nav.js'
 import {
   F10_ENDPOINTS,
   isAShareCode,
@@ -251,6 +252,9 @@ async function emKlineBySecid(secid: string, args: Record<string, unknown>, ctx:
       secid,
       beg: start,
       end,
+      // A-share long-window requests explicitly opt in; never inherit an
+      // undocumented default row count from the upstream endpoint.
+      lmt: args.requireCoverage === true ? '10000' : undefined,
     },
     opts(ctx, 'https://quote.eastmoney.com/'),
   )
@@ -295,20 +299,28 @@ async function emKline(args: Record<string, unknown>, ctx: ProviderContext) {
 async function txKlineBySymbol(symbol: string, args: Record<string, unknown>, ctx: ProviderContext): Promise<KlineBar[]> {
   const year = new Date().getFullYear()
   const adjust = String(args.adjust ?? 'qfq')
+  // A-share strict requests must preserve period AND both date bounds. The old
+  // fallback unconditionally requested current-year day bars, even for 20y months.
+  // Keep the legacy HK call contract separate until its coverage is implemented.
+  const strict = args.requireCoverage === true
+  const periodMap: Record<string, string> = { daily: 'day', weekly: 'week', monthly: 'month' }
+  const period = strict ? periodMap[String(args.period ?? 'daily')] ?? 'day' : 'day'
+  const start = strict ? String(args.start ?? '') : `${year}-01-01`
+  const end = strict ? String(args.end ?? '') : `${year}-12-31`
   const text = await httpGetText(
     'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get',
-    { _var: `kline_day${adjust}${year}`, param: `${symbol},day,${year}-01-01,${year}-12-31,640,${adjust}`, r: '0.82' },
+    { _var: `kline_${period}${adjust}${year}`, param: `${symbol},${period},${start},${end},640,${adjust}`, r: '0.82' },
     opts(ctx, 'https://gu.qq.com/'),
   )
-  const jsonStart = text.indexOf('={')
-  if (jsonStart < 0) throw new Error('tencent kline: unexpected payload')
-  const payload = JSON.parse(text.slice(jsonStart + 1)) as {
-    data?: Record<string, { day?: string[][]; qfqday?: string[][]; hfqday?: string[][] }>
+  const jsonStart = text.indexOf('=')
+  const payload = JSON.parse((jsonStart < 0 ? text : text.slice(jsonStart + 1)).trim().replace(/;\s*$/, '')) as {
+    data?: Record<string, Record<string, string[][] | undefined>>
   }
   const block = payload.data?.[symbol]
-  // Never silently relabel unadjusted/forward-adjusted bars as hfq.
-  const day = adjust === 'hfq' ? block?.hfqday : adjust === 'qfq' ? block?.qfqday : block?.day
-  if (!day?.length) throw new Error('tencent kline: empty day series')
+  // Never silently relabel unadjusted/forward-adjusted bars as hfq, or day as month.
+  const seriesKey = `${adjust}${period}`
+  const day = block?.[seriesKey]
+  if (!day?.length) throw new Error(`tencent kline: no ${seriesKey} bars in requested range (single-request limit 640; older coverage unavailable)`)
   return day.map((row) => ({
     date: String(row[0]),
     open: Number(row[1]),
@@ -880,9 +892,10 @@ function emFundData(code: string, ctx: ProviderContext): Promise<FundData> {
     const navTrend: Array<{ date: string; nav: number }> = []
     if (trendM) {
       const arr = JSON.parse(trendM[1]!) as Array<{ x: number; y: number }>
+      // pingzhongdata 的 x 是中国日历日期在 UTC+8 的午夜：直接 toISOString 会整体早一天。
       for (const p of arr) {
-        const nav = num(p.y)
-        if (nav != null) navTrend.push({ date: new Date(p.x).toISOString().slice(0, 10), nav })
+        const nav = num(p.y), date = fundNavDay(p.x)
+        if (nav != null && date) navTrend.push({ date, nav })
       }
     }
     if (!navTrend.length) throw new Error(`fund ${c}: empty nav trend`)

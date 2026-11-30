@@ -14,6 +14,7 @@
  */
 
 import { httpGetJson } from './http.js'
+import { globalQuoteMeta, type GlobalQuoteMeta } from './metric.js'
 
 // ---------------------------------------------------------------- 区域与指数清单
 
@@ -125,6 +126,9 @@ export interface GlobalIndexRow {
   change: number | null
   /** 行情时间（来自 f86 时间戳，ISO 8601）；缺失为 null，不是抓取时间。 */
   asOf: string | null
+  /** 实际源抓取时间，缓存不得更新；纯解析时不提供。 */
+  fetchedAt?: string | null
+  meta?: GlobalQuoteMeta
   source: string
   /** 该行抓取失败时的原因；成功行没有此字段。 */
   error?: string
@@ -262,7 +266,7 @@ export function clearGlobalIndicesCache(): void {
 }
 
 function cloneRow(row: GlobalIndexRow): GlobalIndexRow {
-  return { ...row }
+  return { ...row, ...(row.meta ? { meta: { ...row.meta } } : {}) }
 }
 
 /** 有界并发地按清单顺序执行（结果保序）。 */
@@ -300,13 +304,18 @@ async function loadGlobalIndexRow(
   if (ctx.cache) {
     const hit = rowCache.get(def.secid)
     if (hit && ctx.now() - hit.at < GLOBAL_INDICES_CACHE_TTL_MS) {
-      return { row: cloneRow(hit.row), cached: true, at: hit.at }
+      const row = cloneRow(hit.row)
+      row.meta = globalQuoteMeta(def.secid, row.asOf, row.fetchedAt, ctx.now(), row.source)
+      return { row, cached: true, at: hit.at }
     }
   }
 
   // 同一 secid 的并发请求合并成一次上游调用（route 连续刷新时不重复打源）。
   const pending = ctx.cache ? inFlight.get(def.secid) : undefined
-  if (pending) return { row: await pending.promise, cached: false, at: pending.at }
+  if (pending) {
+    const row = await pending.promise
+    return { row: cloneRow(row), cached: false, at: row.fetchedAt ? Date.parse(row.fetchedAt) : pending.at }
+  }
 
   const requestAt = ctx.now()
   const request = (async () => {
@@ -316,14 +325,18 @@ async function loadGlobalIndexRow(
       { timeoutMs: ctx.timeoutMs, signal: ctx.signal },
     )
     const row = parseGlobalIndexQuote(def, payload)
+    const completedAt = ctx.now()
+    row.fetchedAt = new Date(completedAt).toISOString()
+    row.meta = globalQuoteMeta(def.secid, row.asOf, row.fetchedAt, completedAt, row.source)
     // 只有「成功且有点位」的行才缓存；请求异常/空 data/无价行下次重试。
-    if (ctx.cache && row.price !== null) rowCache.set(def.secid, { at: requestAt, row: cloneRow(row) })
+    if (ctx.cache && row.price !== null) rowCache.set(def.secid, { at: completedAt, row: cloneRow(row) })
     return row
   })()
 
   if (ctx.cache) inFlight.set(def.secid, { promise: request, at: requestAt })
   try {
-    return { row: await request, cached: false, at: requestAt }
+    const row = await request
+    return { row, cached: false, at: row.fetchedAt ? Date.parse(row.fetchedAt) : requestAt }
   } finally {
     if (ctx.cache) inFlight.delete(def.secid)
   }

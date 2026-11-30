@@ -12,6 +12,7 @@ import { GLOBAL_MACRO_SERIES_KEYS } from '../data/global-macro.js'
 import { fetchAndBuildGlobalNewsRadar } from '../news/global-radar.js'
 import { fetchGlobalQuote, fetchGlobalKline } from '../data/global-quotes.js'
 import { fetchSinaGlobalQuote } from '../data/sina-single-quote.js'
+import { fetchValuationHistory } from '../data/valuation-history.js'
 import { fetchRealYields } from '../data/us-real-yields.js'
 import { listCnDatasets, fetchCnDataset, checkCnBridge } from '../data/cn-datasets.js'
 import { dossierToolResult } from './dossier-data.js'
@@ -110,26 +111,59 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'get_stock_kline',
-    description: '获取 A 股 K 线（开高低收成交量）。端点对照 AkShare stock_zh_a_hist / stock_zh_a_hist_tx。',
+    description: '获取 A 股 K 线（开高低收成交量）。端点对照 AkShare stock_zh_a_hist / stock_zh_a_hist_tx。长历史用 start_date+max_bars；返回 coverage 明确实际覆盖与截断，不把裁剪样本称为上市以来或完整N年。',
     parameters: {
       code: { type: 'string', required: true, description: '股票代码，如 600519' },
       period: { type: 'string', description: 'daily|weekly|monthly', enum: ['daily', 'weekly', 'monthly'] },
       start_date: { type: 'string', description: 'YYYY-MM-DD' },
       end_date: { type: 'string', description: 'YYYY-MM-DD' },
+      max_bars: { type: 'number', description: '最多返回多少根，默认2000，上限10000；仅裁剪区间最新部分并标记truncated' },
+      adjust: { type: 'string', description: 'qfq前复权（默认）|hfq后复权|none不复权', enum: ['qfq', 'hfq', 'none'] },
     },
     output: jsonOut,
     async execute(args, exec) {
-      const res = await finance.getKline(args.code, args.period ?? 'daily', args.start_date, args.end_date, exec.signal)
+      const maxBars = args.max_bars === undefined ? 2000 : Number(args.max_bars)
+      const adjust = args.adjust === 'none' ? '' : args.adjust === 'hfq' ? 'hfq' : 'qfq'
+      const res = await finance.getKline(args.code, args.period ?? 'daily', args.start_date, args.end_date, exec.signal, 60, adjust, maxBars)
       if (!res.ok || !Array.isArray(res.data)) {
-        return asJson({ ok: false, code: args.code, error: res.error ?? 'unavailable' })
+        return asJson({ ok: false, code: args.code, error: res.error ?? 'unavailable', ...(res.coverage ? { coverage: res.coverage, adjustment: res.adjustment } : {}) })
       }
       return asJson({
         ok: true,
         provider: res.provider,
         code: args.code,
         count: res.data.length,
-        data: res.data.slice(-30),
+        adjustment: res.adjustment,
+        coverage: res.coverage,
+        data: res.data,
       })
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'get_valuation_history',
+    description: '个股估值历史（东方财富估值分析聚合）：PE_TTM/年化PE/PB/收盘价/市值逐日或逐周序列，加 PE、PB 的历史分位（本地秩中点算法）。用于回答「PB 0.90 是净资产涨上去还是股价跌下来」这类价格分位无法回答的问题。返回 coverage 与缺口；PE_LYR/股息率/BPS 源未提供时保持 null，不推算。',
+    parameters: {
+      code: { type: 'string', required: true, description: '6位A股代码，如 600036' },
+      start: { type: 'string', description: 'YYYY-MM-DD，默认近10年' },
+      end: { type: 'string', description: 'YYYY-MM-DD，默认今天；不得晚于今天' },
+      frequency: { type: 'string', enum: ['weekly', 'daily'], description: '默认weekly；daily行数多、每页最多2000条' },
+      max_pages: { type: 'number', description: '最多翻几页，默认3，上限5；截断会显式标注' },
+    },
+    output: jsonOut,
+    async execute(args, exec) {
+      try {
+        const result = await fetchValuationHistory(String(args.code ?? '').trim(), {
+          ...(args.start ? { start: String(args.start) } : {}),
+          ...(args.end ? { end: String(args.end) } : {}),
+          ...(args.frequency === 'daily' ? { frequency: 'daily' as const } : {}),
+          ...(args.max_pages !== undefined ? { maxPages: Number(args.max_pages) } : {}),
+          ...(exec.signal ? { signal: exec.signal } : {}),
+        })
+        return asJson(result)
+      } catch (err) {
+        return asJson({ ok: false, code: args.code, error: err instanceof Error ? err.message : String(err) })
+      }
     },
   }))
 
@@ -179,20 +213,24 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'get_us_kline',
-    description: '获取美股 K 线（开高低收成交量，Yahoo Finance 免费直连）。',
+    description: '获取美股 K 线（开高低收成交量，Yahoo Finance 免费直连）。长历史给 start_date+max_bars，不静默裁剪。',
     parameters: {
       code: { type: 'string', required: true, description: '美股代码，如 AAPL' },
       period: { type: 'string', description: 'daily|weekly|monthly', enum: ['daily', 'weekly', 'monthly'] },
       start_date: { type: 'string', description: 'YYYY-MM-DD' },
       end_date: { type: 'string', description: 'YYYY-MM-DD' },
+      max_bars: { type: 'number', description: '最多返回多少根，默认2000' },
+      adjust: { type: 'string', description: 'qfq（默认）|hfq|none', enum: ['qfq', 'hfq', 'none'] },
     },
     output: jsonOut,
     async execute(args, exec) {
-      const res = await finance.getUsKline(args.code, args.period ?? 'daily', args.start_date, args.end_date, exec.signal)
+      const res = await finance.getUsKline(args.code, args.period ?? 'daily', args.start_date, args.end_date, exec.signal, 120, args.adjust === 'none' ? '' : args.adjust === 'hfq' ? 'hfq' : 'qfq')
       if (!res.ok || !Array.isArray(res.data)) {
         return asJson({ ok: false, code: args.code, error: res.error ?? 'unavailable' })
       }
-      return asJson({ ok: true, provider: res.provider, code: args.code, count: res.data.length, data: res.data.slice(-30) })
+      const bars = res.data.slice(-Math.max(1, Math.min(10_000, Number(args.max_bars ?? 2000))))
+      return asJson({ ok: true, provider: res.provider, code: args.code, count: bars.length, sourceCount: res.data.length,
+        ...(bars.length < res.data.length ? { truncated: true, note: '仅返回区间最新部分；不是整个请求期间' } : {}), data: bars })
     },
   }))
 
@@ -212,20 +250,24 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'get_hk_kline',
-    description: '获取港股 K 线（开高低收成交量，东财免费直连）。端点对照 AkShare stock_hk_hist。',
+    description: '获取港股 K 线（开高低收成交量，东财免费直连）。端点对照 AkShare stock_hk_hist。长历史给 start_date+max_bars，不静默裁剪。',
     parameters: {
       code: { type: 'string', required: true, description: '港股代码，如 00700' },
       period: { type: 'string', description: 'daily|weekly|monthly', enum: ['daily', 'weekly', 'monthly'] },
       start_date: { type: 'string', description: 'YYYY-MM-DD' },
       end_date: { type: 'string', description: 'YYYY-MM-DD' },
+      max_bars: { type: 'number', description: '最多返回多少根，默认2000' },
+      adjust: { type: 'string', description: 'qfq（默认）|hfq|none', enum: ['qfq', 'hfq', 'none'] },
     },
     output: jsonOut,
     async execute(args, exec) {
-      const res = await finance.getHkKline(args.code, args.period ?? 'daily', args.start_date, args.end_date, exec.signal)
+      const res = await finance.getHkKline(args.code, args.period ?? 'daily', args.start_date, args.end_date, exec.signal, 120, args.adjust === 'none' ? '' : args.adjust === 'hfq' ? 'hfq' : 'qfq')
       if (!res.ok || !Array.isArray(res.data)) {
         return asJson({ ok: false, code: args.code, error: res.error ?? 'unavailable' })
       }
-      return asJson({ ok: true, provider: res.provider, code: args.code, count: res.data.length, data: res.data.slice(-30) })
+      const bars = res.data.slice(-Math.max(1, Math.min(10_000, Number(args.max_bars ?? 2000))))
+      return asJson({ ok: true, provider: res.provider, code: args.code, count: bars.length, sourceCount: res.data.length,
+        ...(bars.length < res.data.length ? { truncated: true, note: '仅返回区间最新部分；不是整个请求期间' } : {}), data: bars })
     },
   }))
 
@@ -751,26 +793,35 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
     async execute() {
       const results = await Promise.all(CROSS_ASSET_BASKET.map(async item => {
         const res = await fetchGlobalQuote(item.secid)
-        if (res.ok) {
-          return { secid: item.secid, label: item.label, ok: true, price: res.quote?.price ?? null, changePct: res.quote?.changePct ?? null, change: res.quote?.change ?? null, asOf: res.quote?.asOf, source: 'eastmoney-push2',
-            meta: { unit: '指数点/合约价（随品种）', window: '最新', stale: res.quote?.asOf ? 'fresh' : 'unknown', conflict: false } }
+        if (res.ok && res.quote) {
+          const q = res.quote
+          return { secid: item.secid, label: item.label, ok: true, price: q.price, changePct: q.changePct, change: q.change,
+            asOf: q.asOf ?? null, fetchedAt: q.fetchedAt, source: 'eastmoney-push2',
+            quoteStatus: q.meta.quoteStatus, marketState: q.meta.marketState, meta: q.meta }
         }
         // 东财整条链挂掉时不要让海外全景一起消失：回落到新浪/腾讯（它们与东财独立）。
         const fallback = await fetchSinaGlobalQuote(item.secid)
         return fallback
-          ? { secid: item.secid, label: item.label, ok: true, price: fallback.price, changePct: fallback.changePct, change: fallback.change, asOf: fallback.asOf, source: fallback.source,
-              meta: { unit: '指数点/合约价（随品种）', window: '最新', stale: fallback.asOf ? 'fresh' : 'unknown', conflict: false },
+          ? { secid: item.secid, label: item.label, ok: true, price: fallback.price, changePct: fallback.changePct, change: fallback.change,
+              asOf: fallback.asOf, fetchedAt: fallback.fetchedAt, source: fallback.source,
+              quoteStatus: fallback.meta.quoteStatus, marketState: fallback.meta.marketState, meta: fallback.meta,
               note: `东财不可用（${res.error ?? 'unknown'}），已回落备用源` }
           : { secid: item.secid, label: item.label, ok: false, price: null, changePct: null, change: null, error: res.error ?? '不可用' }
       }))
       const degraded = results.filter(row => row.ok && 'note' in row).length
       const failed = results.filter(row => !row.ok).length
+      const statuses = results.flatMap(row => row.ok && 'quoteStatus' in row ? [row.quoteStatus] : [])
+      const staleRows = results.filter(row => row.ok && 'meta' in row && row.meta && row.meta.stale !== 'fresh').map(row => row.label)
       return asJson({
         ok: true, at: new Date().toISOString(),
         source: degraded ? 'eastmoney + 备用源' : 'eastmoney-push2',
         ...(degraded ? { degraded } : {}),
         ...(failed ? { failed } : {}),
+        quoteStatus: { intraday: statuses.filter(s => s === 'intraday').length, latestClose: statuses.filter(s => s === 'latest-close').length,
+          outdated: statuses.filter(s => s === 'outdated').length, unknown: statuses.filter(s => s === 'unknown').length },
+        ...(staleRows.length ? { notFresh: staleRows } : {}),
         rows: results,
+        note: 'asOf 是源行情时间，fetchedAt 只是抓取时间；休市/周末沿用上一交易日收盘的涨跌幅不能叙述成隔夜行情。',
       })
     },
   }))

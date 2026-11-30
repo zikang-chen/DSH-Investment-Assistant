@@ -90,8 +90,10 @@ check('接线：三个新工具已注册，且不写任何持久状态', () => {
   assert.doesNotMatch(metrics, /writeFile|appendEvent|upsert_holding/)
   const historyTools = readFileSync('src/history/tools.ts', 'utf8')
   assert.match(historyTools, /name: 'get_history_coverage'/)
-  // 全球快照每行带元信息
-  assert.match(register, /meta: \{ unit: '指数点\/合约价（随品种）'/)
+  // 全球快照每行带真实源时点元信息：stale 由 globalQuoteMeta 判定，不能再按 asOf 非空写死 fresh。
+  assert.match(register, /meta: q\.meta/)
+  assert.match(register, /meta: fallback\.meta/)
+  assert.doesNotMatch(register, /stale: (?:res\.quote\?\.asOf|fallback\.asOf) \? 'fresh'/)
 })
 
 // Invoke the registered production tool, not a duplicated premium formula.

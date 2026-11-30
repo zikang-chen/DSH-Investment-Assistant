@@ -177,8 +177,74 @@ export class FinanceDataService {
     signal?: AbortSignal,
     days = 60,
     adjust: 'qfq' | 'hfq' | '' = 'qfq',
+    maxBars = 10_000,
   ) {
-    return this.registry.call<KlineBar[]>('kline', { code, period, start, end, days, adjust }, signal)
+    // `days` is a calendar-day default window, NOT a period/bar count. An
+    // explicit start must not be shortened to the old 60-bar WeStock default.
+    const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+    const validDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v
+    const requestedEnd = end ?? today
+    const requestedStart = start ?? (validDate(requestedEnd) && Number.isFinite(days)
+      ? new Date(Date.parse(`${requestedEnd}T00:00:00Z`) - Math.max(1, days) * 86400_000).toISOString().slice(0, 10) : '')
+    const normalizedPeriod = ({ day: 'daily', week: 'weekly', month: 'monthly' } as Record<string, string>)[period] ?? period
+    const adjustment = adjust === '' ? 'none' : adjust
+    const baseCoverage = {
+      requestedStart, requestedEnd, firstDate: null as string | null, lastDate: null as string | null,
+      returnedBars: 0, sourceReturnedBars: 0, sourceLimit: null as number | null,
+      reachedSourceLimit: false, truncated: null as boolean | null,
+      rangeStatus: 'no-data' as 'complete' | 'partial' | 'unknown' | 'no-data', warnings: [] as string[],
+    }
+    const fail = (error: string) => {
+      const result: ProviderCallResult<KlineBar[]> = { ok: false, capability: 'kline', error }
+      return { ...result, adjustment, coverage: { ...baseCoverage, warnings: [error] } }
+    }
+    if (!validDate(requestedStart) || !validDate(requestedEnd) || requestedStart > requestedEnd) return fail('K线日期须为有效YYYY-MM-DD，且start_date不得晚于end_date')
+    if (!['daily', 'weekly', 'monthly'].includes(normalizedPeriod)) return fail('K线period仅支持daily/weekly/monthly')
+    if (!['qfq', 'hfq', ''].includes(adjust)) return fail('K线adjust仅支持qfq/hfq/不复权')
+    if (!Number.isSafeInteger(maxBars) || maxBars < 1 || maxBars > 10_000) return fail('maxBars须为1–10000的整数')
+    const res = await this.registry.call<KlineBar[]>('kline', {
+      code, period: normalizedPeriod, start: requestedStart, end: requestedEnd, days, adjust,
+      // Reject sources with undeclared adjustment rather than silently relabel them.
+      requireCoverage: true,
+    }, signal)
+    if (!res.ok || !Array.isArray(res.data)) return { ...res, adjustment, coverage: { ...baseCoverage, warnings: [res.error ?? '行情源未提供请求范围内的数据；不补造早期K线'] } }
+    const sourceLimit = res.provider === 'em_kline' ? 10_000 : res.provider === 'tx_kline' ? 640 : null
+    const sorted = new Map(res.data.filter(b => validDate(b.date) && b.date >= requestedStart && b.date <= requestedEnd).map(b => [b.date, b]))
+    const inRange = [...sorted.values()].sort((a, b) => a.date.localeCompare(b.date))
+    // 前复权把最新价往回推，遇到大比例分红/送转时早期价格可能变成 0 或负数：
+    // 数学上算得出来，但不是可引用的价格，也不能静默过滤后冒充完整序列。
+    const nonPositive = inRange.find(b => [b.open, b.high, b.low, b.close].some(v => typeof v !== 'number' || !Number.isFinite(v) || v <= 0))
+    if (nonPositive) {
+      return fail(`请求的${adjustment === 'qfq' ? '前复权' : adjustment === 'hfq' ? '后复权' : ''}序列在 ${nonPositive.date} 出现非正价格；复权因子在早期已失真（大比例分红/送转累积）。改用 adjust=hfq 或 none 重取，或缩短到复权仍有效的区间；不返回不可引用的负价格`)
+    }
+    const bars = inRange.slice(-maxBars)
+    const firstDate = bars[0]?.date ?? null, lastDate = bars.at(-1)?.date ?? null
+    const reachedSourceLimit = sourceLimit !== null && res.data.length >= sourceLimit
+    const outputTruncated = inRange.length > maxBars
+    const first = inRange[0]?.date
+    // Exchange holidays and monthly/weekly candle labels need tolerance; this
+    // only checks endpoint coverage, never proves a gap-free or since-listing series.
+    const startGap = first ? (Date.parse(first) - Date.parse(requestedStart)) / 86400_000 : Infinity
+    const startCovered = !!first && (normalizedPeriod === 'monthly' ? first.slice(0, 7) === requestedStart.slice(0, 7) : startGap <= (normalizedPeriod === 'weekly' ? 14 : 10))
+    const endGap = lastDate ? (Date.parse(requestedEnd) - Date.parse(lastDate)) / 86400_000 : Infinity
+    const endCovered = !!lastDate && (normalizedPeriod === 'monthly' ? lastDate.slice(0, 7) === requestedEnd.slice(0, 7) : endGap <= (normalizedPeriod === 'weekly' ? 14 : 10))
+    const warnings: string[] = []
+    // 复权序列是「可比价格指数」，不是当日可成交报价：后复权价会远高于现价。
+    if (adjustment === 'hfq') warnings.push('后复权价格含历史分红/送转累积，最后价不等于当前报价；可比收益与形态，不可当作可交易价格或市值')
+    if (adjustment === 'qfq') warnings.push('前复权价格以最新价为基准回推；只用于形态与收益比较，不是历史成交价')
+    if (res.provider === 'tx_kline') warnings.push('腾讯适配器本次单页请求上限640根；上游更大根数/更早分页未核实，不据此声称十年或上市以来完整覆盖')
+    if (outputTruncated) warnings.push(`maxBars=${maxBars}仅返回区间最新${bars.length}根；不可把裁剪样本称为整个请求期间`)
+    if (res.data.length > inRange.length) warnings.push('源返回范围外或重复/无效日期，已过滤；仅返回请求日期范围内的K线')
+    if (reachedSourceLimit) warnings.push(`已触及源单次${sourceLimit}根上限，可能缺失更早数据；本次未自动分页`)
+    if (!startCovered && bars.length) warnings.push(`请求起点${requestedStart}，实际最早${firstDate}；早期覆盖不足，不能区分上市前无数据、停牌或源截断`)
+    if (!endCovered && bars.length) warnings.push(`请求终点${requestedEnd}，实际最晚${lastDate}；尾部覆盖未确认`)
+    if (!bars.length) warnings.push('请求范围内无可用K线；不补造早期bars，不将最近样本冒充该期间')
+    const truncated = outputTruncated || (reachedSourceLimit && !startCovered) ? true : startCovered && endCovered ? false : null
+    const rangeStatus = !bars.length ? 'no-data' : truncated === true ? 'partial' : startCovered && endCovered ? 'complete' : 'unknown'
+    const coverage = { ...baseCoverage, firstDate, lastDate, returnedBars: bars.length, sourceReturnedBars: res.data.length,
+      sourceLimit, reachedSourceLimit, truncated, rangeStatus, warnings }
+    return { ...res, ok: bars.length > 0, data: bars, adjustment, coverage,
+      ...(!bars.length ? { error: '请求范围内无可用K线（可能早于上市/源覆盖或源未遵循范围）' } : {}) }
   }
 
   async getMarketOverview(signal?: AbortSignal) {

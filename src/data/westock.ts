@@ -352,13 +352,15 @@ const PERIOD_MAP: Record<string, string> = {
 }
 
 async function westockKline(args: Record<string, unknown>, ctx: ProviderContext, market?: 'a' | 'hk' | 'us') {
+  // The CLI call has no adjustment argument and our 800-bar cap cannot establish
+  // full long-window coverage. Do not label it qfq/hfq just because we requested it.
+  // FinanceDataService's A-share path requires a verifiable basis and falls through
+  // to the direct HTTP providers before spawning the CLI (no wasted request).
+  if (market === 'a' && args.requireCoverage === true) {
+    throw new Error('WeStock K线调用未声明复权口径且适配器上限800根；需可核验范围/复权的A股请求改用直连源')
+  }
   const symbol = toWestockSymbol(String(args.code ?? '600519'), market)
-  const period = PERIOD_MAP[String(args.period ?? 'daily').toLowerCase()] ?? 'day'
-  const limit = Math.min(Math.max(Number(args.days ?? args.limit ?? 60), 1), 800)
-  const cliArgs = ['kline', symbol, '--period', period, '--limit', String(limit)]
-  const start = args.start ? String(args.start).slice(0, 10) : ''
-  const end = args.end ? String(args.end).slice(0, 10) : ''
-  if (start && end) cliArgs.push('--start', start, '--end', end)
+  const cliArgs = klineArgs(symbol, String(args.period ?? 'daily'), Number(args.days ?? args.limit ?? 60), args.start ? String(args.start) : undefined, args.end ? String(args.end) : undefined)
   const { stdout } = await runWestock(cliArgs, ctx)
   // WeStock 返回最新在前；东财/Yahoo 是时间升序。这里统一升序，
   // 否则 sparkline、分时迷你图、指标计算都会被画反。
@@ -651,8 +653,12 @@ export async function westockRaw(argv: unknown, ctx?: ProviderContext): Promise<
 /** Exposed for tests: build the CLI argument vector for a kline call. */
 export function klineArgs(code: string, period = 'daily', days = 60, start?: string, end?: string): string[] {
   const symbol = toWestockSymbol(code)
-  const cliArgs = ['kline', symbol, '--period', PERIOD_MAP[period] ?? 'day', '--limit', String(days)]
-  if (start && end) cliArgs.push('--start', start.slice(0, 10), '--end', end.slice(0, 10))
+  const limit = Number.isFinite(days) ? Math.min(Math.max(Math.floor(days), 1), 800) : 60
+  const cliArgs = ['kline', symbol, '--period', PERIOD_MAP[period] ?? 'day', '--limit', String(limit)]
+  // Preserve one-sided ranges too. In particular start_date alone used to be
+  // silently discarded by the adapter, producing a recent fixed-size sample.
+  if (start) cliArgs.push('--start', start.slice(0, 10))
+  if (end) cliArgs.push('--end', end.slice(0, 10))
   return cliArgs
 }
 

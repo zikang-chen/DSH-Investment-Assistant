@@ -12,6 +12,7 @@
  */
 
 import { httpGetJson } from './http.js'
+import { globalQuoteMeta, type GlobalQuoteMeta } from './metric.js'
 import {
   fetchSinaFuturesKline, sinaFuturesInstrument,
   type FuturesInstrument, type FuturesKlineDiagnostics,
@@ -71,7 +72,11 @@ export interface GlobalQuote {
   high: number | null
   low: number | null
   open: number | null
+  /** 源 f86 行情时间；缺失时不得用 fetchedAt 顶替。 */
   asOf?: string
+  /** 实际请求完成时间；纯解析为 null，缓存不刷新此时间。 */
+  fetchedAt: string | null
+  meta: GlobalQuoteMeta
   source: 'eastmoney-push2'
 }
 
@@ -83,7 +88,7 @@ export interface GlobalQuoteResult {
 }
 
 /** Pure parser for push2 `qt/stock/get` payload. */
-export function parseGlobalQuote(secid: string, payload: unknown): GlobalQuoteResult {
+export function parseGlobalQuote(secid: string, payload: unknown, timing: { now?: number; fetchedAt?: string } = {}): GlobalQuoteResult {
   if (!isValidSecid(secid)) return { ok: false, error: `无效的 secid：${String(secid)}` }
   const data = payload && typeof payload === 'object' ? (payload as Record<string, unknown>).data : undefined
   if (!data || typeof data !== 'object') return { ok: false, secid, error: '行情源返回空数据（可能是暂停交易或代码不存在）' }
@@ -95,6 +100,8 @@ export function parseGlobalQuote(secid: string, payload: unknown): GlobalQuoteRe
   const price = num(d.f43)
   // A quote with no price at all is not "zero"; treat as missing.
   if (price === null) return { ok: false, secid, error: '行情源未返回最新价' }
+  const asOf = globalQuoteTime(d.f86)
+  const fetchedAt = timing.fetchedAt ?? null
   const quote: GlobalQuote = {
     secid,
     code: str(d.f57),
@@ -106,7 +113,9 @@ export function parseGlobalQuote(secid: string, payload: unknown): GlobalQuoteRe
     high: num(d.f44),
     low: num(d.f45),
     open: num(d.f46),
-    asOf: globalQuoteTime(d.f86),
+    asOf,
+    fetchedAt,
+    meta: globalQuoteMeta(secid, asOf, fetchedAt, timing.now),
     source: 'eastmoney-push2',
   }
   return { ok: true, secid, quote }
@@ -256,12 +265,16 @@ export async function fetchGlobalQuote(secidInput: unknown, options: GlobalQuote
   const now = options.now ?? Date.now
   const cache = options.cache ?? quoteCache
   const hit = cache.get(secid)
-  if (hit && now() - hit.at < GLOBAL_QUOTE_CACHE_TTL_MS) return hit.value
+  if (hit && now() >= hit.at && now() - hit.at < GLOBAL_QUOTE_CACHE_TTL_MS) {
+    const quote = hit.value.quote
+    return quote ? { ...hit.value, quote: { ...quote, meta: globalQuoteMeta(secid, quote.asOf, quote.fetchedAt, now()) } } : hit.value
+  }
   const fetchJson = options.fetchJson ?? defaultFetchJson
   try {
     const payload = await fetchJson(globalQuoteUrl(secid), { signal: options.signal })
-    const result = parseGlobalQuote(secid, payload)
-    if (result.ok) cache.set(secid, { at: now(), value: result })
+    const completedAt = now()
+    const result = parseGlobalQuote(secid, payload, { now: completedAt, fetchedAt: new Date(completedAt).toISOString() })
+    if (result.ok) cache.set(secid, { at: completedAt, value: result })
     return result
   } catch (err) {
     return { ok: false, secid, error: err instanceof Error ? err.message : String(err) }

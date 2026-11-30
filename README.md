@@ -47,6 +47,7 @@ npm run demo:seed      # data-demo/：示例账户、5 笔流水、2 条建议�
 - Agent 可直接取分钟数据：`get_intraday_data`（A/H/美/全球 secid，1 或 5 日，带来源与时区分页）
 - 政策原文采集与入库：段落级引用、版本对比、传导链、执行进度跟踪
 - 国家资本公开披露追踪：汇金本体、汇金资产、证金分开；官网机构股权与最多5只明确股票的具名股东记录，三时点、来源和期末数量差分；默认手动，非实时、非全量
+- 估值历史：PE_TTM/年化PE/PB/市值逐日或逐周序列与 PE/PB 历史分位，回答「PB 低是净资产涨上去还是股价跌下来」；源不提供的字段留空
 - 宏观数据：统计局、人民银行、财政部，以及 OECD / Eurostat / ECB 等海外序列
 - 投资判断：条件性结论、支持证据、反对证据、失效条件、下次复核日
 - 个人资本：账户、交易流水、FIFO 已实现、未实现、TWR、XIRR、多币种净资产；流水可在页面直接查询
@@ -128,6 +129,7 @@ npm run test:team-plan       # 研究小组分工简报与边界
 npm run test:review-safety   # 研究正文与证据请求的竞态/丢稿
 npm run test:product-copy    # 可见文案只查界面文本
 npm run test:product-integrity # 大账本全量计算/分页、读取竞态、批注失败不丢稿
+npm run test:data-integrity # 报价时点/复权负价/估值窗口/ETF假溢价/净值日期
 npm run test:state-capital   # 国家资本主体、来源、差分、工具与面板契约
 npm run test:vault-index     # 外部索引改写、损坏、删除与有界重试
 npm run test:research-evidence # 日期/原文/摘要/缺失正文的Agent读取契约

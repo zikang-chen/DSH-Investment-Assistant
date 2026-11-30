@@ -1,12 +1,15 @@
 /** 单品种新浪行情回落：给全球跨资产快照用，东财整链不可用时至少还有一份价。 */
 import { SINA_GLOBAL_REFERER, SINA_GLOBAL_URL, SINA_SYMBOL_BY_SECID, parseSinaLines, parseSinaQuote } from './sina-global-indices.js'
 import { httpGetText } from './http.js'
+import { globalQuoteMeta, type GlobalQuoteMeta } from './metric.js'
 
 export interface SinaSingleQuote {
   price: number
   change: number | null
   changePct: number | null
   asOf: string | null
+  fetchedAt: string
+  meta: GlobalQuoteMeta
   source: string
 }
 
@@ -14,9 +17,14 @@ export interface SinaSingleQuote {
  * 按 secid 取单个品种。只映射表里有的品种；其余返回 null 而不是拿同代码替代。
  * 过期（超过 7 天）或价格缺失一律 null。
  */
-export async function fetchSinaGlobalQuote(secid: string, options: { signal?: AbortSignal; now?: number } = {}): Promise<SinaSingleQuote | null> {
+export async function fetchSinaGlobalQuote(secid: string, options: {
+  signal?: AbortSignal; now?: number
+  /** 离线夹具注入；真实调用仍只取映射中的同一品种。 */
+  fetchText?: (url: string, signal?: AbortSignal) => Promise<string>
+} = {}): Promise<SinaSingleQuote | null> {
   const symbol = SINA_SYMBOL_BY_SECID[secid]
   if (!symbol) return null
+  const fetchedAt = new Date(options.now ?? Date.now()).toISOString()
   try {
     const text = await httpGetText(`${SINA_GLOBAL_URL}${symbol}`, {}, {
       timeoutMs: 12_000, referer: SINA_GLOBAL_REFERER, encoding: 'gbk',
@@ -31,6 +39,7 @@ export async function fetchSinaGlobalQuote(secid: string, options: { signal?: Ab
       const age = now - Date.parse(parsed.asOf)
       if (!Number.isFinite(age) || age > 7 * 86_400_000 || age < -86_400_000) return null
     }
-    return { price: parsed.price, change: parsed.change, changePct: parsed.changePct, asOf: parsed.asOf, source: 'sina' }
+    return { price: parsed.price, change: parsed.change, changePct: parsed.changePct, asOf: parsed.asOf, fetchedAt,
+      meta: globalQuoteMeta(secid, parsed.asOf, fetchedAt, now, 'sina-global-indices'), source: 'sina' }
   } catch { return null }
 }
