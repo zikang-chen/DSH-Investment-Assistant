@@ -13,6 +13,7 @@ import { fetchAndBuildGlobalNewsRadar } from '../news/global-radar.js'
 import { fetchGlobalQuote, fetchGlobalKline } from '../data/global-quotes.js'
 import { fetchSinaGlobalQuote } from '../data/sina-single-quote.js'
 import { fetchValuationHistory } from '../data/valuation-history.js'
+import { createEmMarketDetail } from '../data/em-market-detail.js'
 import { fetchRealYields } from '../data/us-real-yields.js'
 import { listCnDatasets, fetchCnDataset, checkCnBridge } from '../data/cn-datasets.js'
 import { dossierToolResult } from './dossier-data.js'
@@ -164,6 +165,52 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
       } catch (err) {
         return asJson({ ok: false, code: args.code, error: err instanceof Error ? err.message : String(err) })
       }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'get_announcement_detail',
+    description: '按 art_code 读取公司公告正文，并用文档自述的标题/证券代码核验它确实属于该标的。art_code 会跨公司错配：只信 ID 就会把别家公司的公告当成这只股票的原文。核验不通过时返回 identityVerification.ok=false 与实际归属，不返回内容；正文按页截断时以附件 PDF 为准。',
+    parameters: {
+      art_code: { type: 'string', required: true, description: '公告 art_code，如 AN202610281831119095（来自 get_notice_list）' },
+      code: { type: 'string', required: true, description: '你声称这条公告所属的 6 位 A 股代码，如 600741' },
+      expect_title: { type: 'string', description: '可选：你从公告列表看到的标题；给了就逐字比对（忽略空白与全半角冒号）' },
+      page_index: { type: 'number', description: '正文分页页码，默认 1' },
+    },
+    output: jsonOut,
+    async execute(args, exec) {
+      const artCode = String(args.art_code ?? '').trim()
+      const code = String(args.code ?? '').trim()
+      if (!code) return asJson({ ok: false, error: 'code 必填：没有声明代码就无法核验这条公告属于谁' })
+      const client = createEmMarketDetail({
+        timeoutMs: 15_000,
+        ...(exec.signal ? {
+          fetch: (url: string, init?: { signal?: AbortSignal }) => {
+            const requestInit: RequestInit = { ...(init ?? {}) }
+            if (exec.signal) requestInit.signal = exec.signal
+            return globalThis.fetch(url, requestInit) as never
+          },
+        } : {}),
+      })
+      const result = await client.getAnnouncementContent(artCode, {
+        ...(args.page_index !== undefined ? { pageIndex: Number(args.page_index) } : {}),
+        expectedCode: code,
+        ...(args.expect_title ? { expectedTitle: String(args.expect_title) } : {}),
+      })
+      if (!result.ok) return asJson({ ok: false, art_code: artCode, code, error: result.error, source: result.source })
+      const verified = result.verification?.ok === true
+      return asJson({
+        ok: verified,
+        art_code: artCode,
+        claimedCode: code,
+        identity: result.identity,
+        identityVerification: result.verification,
+        source: result.source,
+        fetchedAt: result.fetchedAt,
+        ...(verified ? { body: result.body, contentChars: result.contentChars, partial: result.partial, pageIndex: result.pageIndex, ...(result.attachUrl ? { attachUrl: result.attachUrl } : {}) } : {}),
+        ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+        ...(verified ? {} : { error: result.verification?.problems.join('；') || '归属未通过核验', guidance: '换用正确的 art_code，或先 get_notice_list 取该代码的公告列表再引用；不要在报告里把它写成这只股票的原文' }),
+      })
     },
   }))
 
@@ -954,7 +1001,7 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'get_financial_indicators',
-    description: '获取财务主要指标。端点对照 AkShare stock_financial_analysis_indicator_em。',
+    description: '获取 A 股财务主要指标（东财 F10，按报告期）。端点对照 AkShare stock_financial_analysis_indicator_em。数值按「报告期」披露：A 股定期报告为年初至今累计口径，接口不给单季拆分字段——不能把「三季报」的数字当作 Q3 单季，也不能直接两期相减当单季而不核对原始报表。reportPeriod 是报告期末，publishedAt 才可能是公告日。',
     parameters: {
       code: { type: 'string', required: true },
     },
@@ -962,7 +1009,22 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
     async execute(args, exec) {
       const res = await finance.getFinancials(args.code, exec.signal)
       if (!res.ok) return asJson({ ok: false, error: res.error ?? 'unavailable' })
-      return asJson({ ok: true, provider: res.provider, rows: res.data })
+      const rows = Array.isArray(res.data) ? (res.data as Array<Record<string, unknown>>) : []
+      const latest = rows[0]
+      return asJson({
+        ok: true,
+        provider: res.provider,
+        code: args.code,
+        count: rows.length,
+        latestReportPeriod: latest?.reportPeriod ?? null,
+        rows,
+        periodBasis: '按报告期的年初至今累计口径（A股定期报告惯例）；接口未声明单季拆分，也未提供单季字段',
+        warnings: [
+          '报告期数值不等于单季数值：把三季报的营收/扣非当 Q3 单季是常见误读',
+          '同比字段是接口自带口径；自行用两期相减构造单季或累计同比前，必须先核原始财报',
+          'reportPeriod 是报告期末，不是公告日，也不是数据抓取时间',
+        ],
+      })
     },
   }))
 

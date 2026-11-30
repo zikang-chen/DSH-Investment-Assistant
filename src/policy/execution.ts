@@ -176,8 +176,13 @@ export class ExecutionStore {
     if (!EXECUTION_STAGES.includes(evidence.stage)) throw new Error(`无效阶段：${evidence.stage}`)
     const source = String(evidence.source ?? '').trim()
     if (!source) throw new Error('执行证据必须给出来源（文件/公告/数据）')
-    const at = String(evidence.at ?? '').slice(0, 10) || new Date().toISOString().slice(0, 10)
+    const at = String(evidence.at ?? '').trim().slice(0, 10)
+    if (!at) throw new Error('执行证据必须显式给出日期（at），不能用记录当天顶替证据发生的日期')
     if (!/^\d{4}-\d{2}-\d{2}$/.test(at)) throw new Error(`日期格式应为 YYYY-MM-DD：${at}`)
+    if (!Number.isFinite(Date.parse(`${at}T00:00:00Z`)) || new Date(`${at}T00:00:00Z`).toISOString().slice(0, 10) !== at) {
+      throw new Error(`不是有效日期：${at}`)
+    }
+    if (at > new Date().toISOString().slice(0, 10)) throw new Error(`证据日期 ${at} 在未来：不能作为已发生的执行证据`)
     const existing = this.get(policyId)
     const entry: StageEvidence = {
       stage: evidence.stage,

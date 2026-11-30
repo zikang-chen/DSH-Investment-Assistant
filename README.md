@@ -55,6 +55,7 @@ npm run demo:seed      # data-demo/：示例账户、5 笔流水、2 条建议�
 - 组合策略：当前组合 → 目标与预算 → 漂移与换手 → 保存与审批；多资产纸面再平衡与版本管理
 - 证据协作：缺资料时生成待补任务，提交后校验，再接着原来的研究
 - 数值带元信息：单位/时点/窗口/来源/新鲜度/冲突标记，缺数据就写缺失
+- 公告正文身份核验：只凭公告ID可能跨公司错配，读取时比对文档自述的证券代码与标题，对不上就拒绝并指出真实归属
 - 金融术语三级解释，可收藏复习
 
 ## 用法
@@ -128,7 +129,7 @@ npm run test:instrument-related # 标的关联与今日要点
 npm run test:team-plan       # 研究小组分工简报与边界
 npm run test:review-safety   # 研究正文与证据请求的竞态/丢稿
 npm run test:product-copy    # 可见文案只查界面文本
-npm run test:product-integrity # 大账本全量计算/分页、读取竞态、批注失败不丢稿
+npm run test:truthfulness # 公告身份、日期参数核对、缺日期不填今天、部分不冒充合计
 npm run test:data-integrity # 报价时点/复权负价/估值窗口/ETF假溢价/净值日期
 npm run test:state-capital   # 国家资本主体、来源、差分、工具与面板契约
 npm run test:vault-index     # 外部索引改写、损坏、删除与有界重试

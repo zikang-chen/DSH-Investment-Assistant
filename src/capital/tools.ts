@@ -24,29 +24,40 @@ const jsonOut = {
   render: (_a: unknown, v: unknown) => [{ type: 'text' as const, text: JSON.stringify(v, null, 2) }],
 }
 
+/** 只有显式给出的日期才算价格日期；缺失保留空串并标 stale，绝不写成"今天"。 */
+const explicitDay = (value: unknown): string => {
+  const day = String(value ?? '').trim().slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return ''
+  const time = Date.parse(`${day}T00:00:00Z`)
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === day ? day : ''
+}
+
 /** `600519:1450.2:CNY:2026-11-16,110022:1.53:CNY:2026-11-16` or a JSON array. */
 export function parsePrices(raw: unknown): PricePoint[] {
   if (raw === undefined || raw === null || raw === '') return []
   if (Array.isArray(raw)) {
     return raw.map((item) => {
       const p = item as Record<string, unknown>
+      const asOf = explicitDay(p.asOf)
       return {
         assetId: String(p.assetId ?? p.code ?? ''),
         price: Number(p.price ?? 0),
         currency: String(p.currency ?? 'CNY').toUpperCase(),
-        asOf: String(p.asOf ?? new Date().toISOString().slice(0, 10)).slice(0, 10),
-        stale: p.stale === true,
+        asOf,
+        // 日期缺失/非法与"用户标记过期"是两件事，但都不得当成新鲜价格。
+        stale: p.stale === true || !asOf,
       }
     }).filter((p) => p.assetId && p.price > 0)
   }
   return String(raw).split(/[,;；]\s*/).map((chunk) => {
     const [assetId, price, currency, asOf] = chunk.split(':')
+    const day = explicitDay(asOf)
     return {
       assetId: String(assetId ?? '').trim(),
       price: Number(price ?? 0),
       currency: String(currency ?? 'CNY').trim().toUpperCase() || 'CNY',
-      asOf: String(asOf ?? new Date().toISOString().slice(0, 10)).trim().slice(0, 10),
-      stale: false,
+      asOf: day,
+      stale: !day,
     }
   }).filter((p) => p.assetId && p.price > 0)
 }
@@ -67,7 +78,8 @@ export function parseFx(raw: unknown): FxTable {
     const to = String(item.to ?? '').trim().toUpperCase()
     const rate = Number(item.rate ?? 0)
     if (!from || !to || !(rate > 0)) continue
-    setFx(table, from, to, rate, String(item.asOf ?? new Date().toISOString().slice(0, 10)).slice(0, 10), String(item.source ?? 'manual'))
+    // 汇率没有日期就无法说明折算发生在哪一天；留空而不是填今天。
+    setFx(table, from, to, rate, explicitDay(item.asOf), String(item.source ?? 'manual'))
   }
   return table
 }

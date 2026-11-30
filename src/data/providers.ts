@@ -1687,6 +1687,12 @@ export interface EmDetailProviderPayload<T = unknown> {
 /** 纯映射：EmDetailResult → provider 的 {rows,data}；失败 throw（交给 registry 回退）。 */
 export function emDetailProviderPayload<T>(kind: EmDetailKind, result: EmDetailResult<T>): EmDetailProviderPayload<T> {
   if (!result.ok) throw new Error(result.error ?? `${EM_DETAIL_KIND_LABELS[kind]}取数失败`)
+  // 分页只取到一页时，列表不是完整历史：必须显式说明，避免据此推断"没有更早/更新的记录"。
+  const warnings = [...(result.warnings ?? [])]
+  if (typeof result.total === 'number' && result.total > result.rows.length) {
+    const pageText = result.page !== undefined ? `第 ${result.page} 页` : '当前页'
+    warnings.push(`上游共 ${result.total} 条，本次${pageText}返回 ${result.rows.length} 条；不是完整列表，缺失项不能推断为不存在`)
+  }
   const data: EmDetailProviderData<T> = {
     kind,
     source: result.source,
@@ -1696,7 +1702,7 @@ export function emDetailProviderPayload<T>(kind: EmDetailKind, result: EmDetailR
     rows: result.rows,
     count: result.count,
     fetchedAt: result.fetchedAt,
-    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+    ...(warnings.length ? { warnings } : {}),
     ...(result.total !== undefined ? { total: result.total } : {}),
     ...(result.page !== undefined ? { page: result.page } : {}),
     ...(result.pageSize !== undefined ? { pageSize: result.pageSize } : {}),

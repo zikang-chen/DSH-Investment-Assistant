@@ -27,6 +27,49 @@ function trimRows(rows: unknown, limit = 30): unknown[] {
   return Array.isArray(rows) ? (rows.slice(0, limit) as unknown[]) : []
 }
 
+const DAY_RE = /(\d{4}-\d{2}-\d{2})/
+
+/** 行内能找到的日期字段值（只认含 YYYY-MM-DD 的字符串）。 */
+function rowDays(row: unknown): string[] {
+  if (!row || typeof row !== 'object') return []
+  const out = new Set<string>()
+  for (const [key, value] of Object.entries(row as Record<string, unknown>)) {
+    if (!/date|日期|time|时间/i.test(key) || typeof value !== 'string') continue
+    const m = DAY_RE.exec(value)
+    if (m) out.add(m[1]!)
+  }
+  return [...out]
+}
+
+/**
+ * 上游可能忽略日期参数照样返回最新一期。只要调用方写了日期/区间，就用返回行自身的
+ * 日期字段核对；对不上就明确失败，而不是把最新一期贴上请求的日期标签。
+ */
+export function dateScopeCheck(
+  rows: unknown[],
+  scope: { date?: string; start?: string; end?: string },
+): { ok: boolean; problems: string[]; observed: string[] } {
+  const problems: string[] = []
+  const wanted = String(scope.date ?? '').trim().slice(0, 10)
+  const start = String(scope.start ?? '').trim().slice(0, 10)
+  const end = String(scope.end ?? '').trim().slice(0, 10)
+  const observed = [...new Set(rows.flatMap(rowDays))].sort()
+  if (!wanted && !start && !end) return { ok: true, problems, observed }
+  if (!observed.length) {
+    // 返回里没有任何可核对的日期：不能断言它属于请求的那一天。
+    problems.push(`请求${wanted ? `日期 ${wanted}` : `区间 ${start || '—'}~${end || '—'}`}，但返回行没有可核对的日期字段，无法确认时点`)
+    return { ok: false, problems, observed }
+  }
+  if (wanted && !observed.includes(wanted)) {
+    problems.push(`请求日期 ${wanted}，返回数据日期是 ${observed.slice(0, 3).join('、')}${observed.length > 3 ? '…' : ''}；源未按该日期返回，不能当作当日数据`)
+  }
+  const outside = observed.filter(day => (start && day < start) || (end && day > end))
+  if (!wanted && outside.length) {
+    problems.push(`返回数据含请求区间外日期（${outside.slice(0, 3).join('、')}）；区间口径不一致`)
+  }
+  return { ok: problems.length === 0, problems, observed }
+}
+
 async function callCap(
   finance: FinanceDataService,
   capability: string,
@@ -36,6 +79,16 @@ async function callCap(
   const res = await finance.westock(capability, args, signal)
   if (!res.ok) return asJson({ ok: false, capability, error: res.error, attempts: res.attempts })
   const rows = Array.isArray(res.data) ? res.data : res.data ? [res.data] : []
+  const scope = dateScopeCheck(rows, {
+    ...(typeof args.date === 'string' ? { date: args.date } : {}),
+    ...(typeof args.start === 'string' ? { start: args.start } : {}),
+    ...(typeof args.end === 'string' ? { end: args.end } : {}),
+  })
+  if (!scope.ok) {
+    return asJson({ ok: false, capability, provider: res.provider, error: scope.problems.join('；'),
+      requested: { date: args.date ?? null, start: args.start ?? null, end: args.end ?? null }, observedDates: scope.observed,
+      rows: trimRows(rows), guidance: '源可能只返回最新一期；不要把它写成请求日期的数据，换个有该日期覆盖的来源或明确标注缺失。' })
+  }
   return asJson({
     ok: true,
     capability,

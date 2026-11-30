@@ -878,7 +878,7 @@ export function registerPolicyTools(ctx: Context, deps: PolicyToolDeps): void {
       action: { type: 'string', required: true, enum: ['record', 'list', 'get'], description: 'record 记录证据 / list 全部 / get 单条' },
       id: { type: 'string', description: '政策 id（record/get 必填）' },
       stage: { type: 'string', enum: [...EXECUTION_STAGES], description: 'record：阶段' },
-      at: { type: 'string', description: 'record：证据日期 YYYY-MM-DD（默认今天）' },
+      at: { type: 'string', required: true, description: 'record：证据实际发生日期 YYYY-MM-DD（必填；不得用记录当天顶替，不得为未来）' },
       source: { type: 'string', description: 'record：来源（文件/公告/数据），必填' },
       note: { type: 'string', description: 'record：证据内容' },
       amount: { type: 'string', description: 'record：涉及金额/规模（原文口径）' },

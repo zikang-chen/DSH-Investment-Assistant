@@ -33,6 +33,8 @@ export const EM_MARKET_DETAIL_ENDPOINTS = {
   fundFlow: 'https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get',
   /** 公司公告列表。 */
   announcements: 'https://np-anotice-stock.eastmoney.com/api/security/ann',
+  /** 公告正文（按 art_code）。返回文档自身标题/证券代码，是身份核验的唯一依据。 */
+  announcementContent: 'https://np-cnotice-stock.eastmoney.com/api/content/ann',
   /** 东财数据中心通用 JSON 接口（分红/业绩/大宗/两融）。 */
   datacenter: 'https://datacenter-web.eastmoney.com/api/data/v1/get',
 } as const
@@ -320,9 +322,34 @@ export interface MarginTradeRow {
   sourceUrl?: string
 }
 
+export interface AnnouncementContentOptions {
+  pageIndex?: number
+  /** 声明该公告应属于哪个证券代码；缺失则无法核验归属。 */
+  expectedCode?: string
+  /** 声明公告标题；给了就逐字比对（忽略空白与冒号全半角差异）。 */
+  expectedTitle?: string
+}
+
+export interface AnnouncementContentResult {
+  ok: boolean
+  source: string
+  fetchedAt: string
+  identity?: AnnouncementIdentity
+  verification?: AnnouncementVerification
+  body?: string
+  attachUrl?: string
+  contentChars?: number
+  partial?: true
+  pageIndex?: number
+  warnings?: string[]
+  error?: string
+}
+
 export interface EmMarketDetail {
   getFundFlow(code: string, opts?: FundFlowOptions): Promise<EmDetailResult<FundFlowRow>>
   getAnnouncements(code: string, opts?: EmPageOptions): Promise<EmDetailResult<AnnouncementRow>>
+  /** 按 art_code 取公告正文，并与声明代码/标题核验归属；对不上由 verification 说明，不静默采信。 */
+  getAnnouncementContent(artCode: string, opts?: AnnouncementContentOptions): Promise<AnnouncementContentResult>
   getDividends(code: string, opts?: EmPageOptions): Promise<EmDetailResult<DividendRow>>
   getPerformance(code: string, opts?: PerformanceOptions): Promise<EmDetailResult<PerformanceRow>>
   getBlockTrades(code: string, opts?: EmPageOptions): Promise<EmDetailResult<BlockTradeRow>>
@@ -451,8 +478,20 @@ export function buildFundFlowUrl(code: string, days = 20): string {
   return u.toString()
 }
 
-export function buildAnnouncementUrl(code: string, page = 1, pageSize = DEFAULT_PAGE_SIZE): string {
-  const c = requireAShareCode(code)
+/**
+ * 公告正文 URL。art_code 是外部标识，只允许字母数字，避免拼接注入。
+ */
+export function buildAnnouncementContentUrl(artCode: string, pageIndex = 1): string {
+  const id = String(artCode ?? '').trim()
+  if (!/^[A-Za-z0-9]{6,64}$/.test(id)) throw new Error(`公告 art_code 形态非法：${id.slice(0, 32)}`)
+  const u = new URL(EM_MARKET_DETAIL_ENDPOINTS.announcementContent)
+  u.searchParams.set('art_code', id)
+  u.searchParams.set('client_source', 'web')
+  u.searchParams.set('page_index', String(clampInt(pageIndex, 1, 1000, 1)))
+  return u.toString()
+}
+
+export function buildAnnouncementUrl(code: string, page = 1, pageSize = DEFAULT_PAGE_SIZE): string {  const c = requireAShareCode(code)
   const u = new URL(EM_MARKET_DETAIL_ENDPOINTS.announcements)
   u.searchParams.set('sr', '-1')
   u.searchParams.set('page_size', String(clampInt(pageSize, 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE)))
@@ -494,6 +533,131 @@ export function buildDatacenterUrl(q: DatacenterQuery): string {
 export function announcementDetailUrl(code: string, artCode: string): string | undefined {
   const c = normalizeAShareCode(code)
   return c ? EM_MARKET_DETAIL_PAGES.announcement(c, artCode) : undefined
+}
+
+// ---------------------------------------------------------------------------
+// 公告正文身份核验
+//
+// 只看 art_code 不够：art_code 可以跨公司错配，错配后抓到的是**别家公司**的
+// 公告，而报告里会写成这只股票的原文。这里以文档自述的标题/证券代码为准，
+// 与调用方声明的代码、标题逐项比对；对不上就拒绝，不返回"大概是这份"。
+// ---------------------------------------------------------------------------
+
+export interface AnnouncementIdentity {
+  artCode: string
+  title: string
+  /** 文档自述的证券代码（security[] 与正文抬头「证券代码：」的并集，去重）。 */
+  codes: string[]
+  shortName?: string
+  noticeDate?: string
+  /** 文档自述的证券代码是否非空；为空时不能断言归属。 */
+  selfDeclared: boolean
+}
+
+export function normalizeAnnouncementTitle(value: string): string {
+  return String(value ?? '').replace(/[\s\u3000]+/g, '').replace(/[：:]/g, ':').toLowerCase()
+}
+
+/** 只读正文抬头，避免把正文中引用的其他公司代码当成归属。 */
+export function announcementCodesInBody(body: string): string[] {
+  const head = String(body ?? '').slice(0, 400)
+  const out = new Set<string>()
+  for (const re of [/证券代码[：:]\s*([0-9]{6})/g, /股票代码[：:]\s*([0-9]{6})/g]) {
+    for (const m of head.matchAll(re)) out.add(m[1]!)
+  }
+  return [...out]
+}
+
+export interface AnnouncementContent {
+  identity: AnnouncementIdentity
+  body: string
+  pageIndex: number
+  /** 本次电子正文的字符数（实测值）。 */
+  contentChars: number
+  /** 电子正文是否为节选：接口分页且语义未核准，一律按"可能节选"处理，不冒充全文。 */
+  partial: true
+  attachUrl?: string
+  warnings: string[]
+}
+
+export function parseAnnouncementContent(raw: unknown, requested: { artCode: string; pageIndex?: number }): AnnouncementContent {
+  const root = asObject(raw)
+  if (!root) throw new Error('公告正文接口返回非对象')
+  if (root.success !== 1 && root.success !== true) throw new Error(`公告正文接口失败：${textOf(root.message) ?? '未知原因'}`)
+  const d = asObject(root.data)
+  if (!d) throw new Error('公告正文接口无 data')
+  const artCode = textOf(d.art_code)
+  if (!artCode) throw new Error('公告正文缺少 art_code，无法确认身份')
+  if (artCode !== requested.artCode) throw new Error(`公告 art_code 不一致：请求 ${requested.artCode}，返回 ${artCode}`)
+  const title = textOf(d.notice_title)
+  if (!title) throw new Error('公告正文缺少标题，无法确认身份')
+  const body = String(d.notice_content ?? '')
+  const codes = new Set<string>()
+  for (const item of Array.isArray(d.security) ? d.security : []) {
+    const s = asObject(item)
+    for (const key of ['stock_code', 'code', 'stockCode'] as const) {
+      const value = textOf(s?.[key])
+      if (value && /^\d{6}$/.test(value)) codes.add(value)
+    }
+  }
+  for (const code of announcementCodesInBody(body)) codes.add(code)
+  const attachUrl = textOf(d.attach_url)
+  const warnings: string[] = []
+  if (!codes.size) warnings.push('文档自身没有写明证券代码：无法据此断言它属于某只股票，不能当作该标的原文引用')
+  else if (codes.size > 1) warnings.push(`文档正文抬头出现多个证券代码（${[...codes].join('、')}），归属需人工确认`)
+  // 上游 page_size 的单位/语义未核准，不能据此声称"每页多少字符"或"已截断到第几页"。
+  // 只陈述实测：本次取到多少字符，电子正文可能只是节选，完整表述见 PDF。
+  const contentChars = body.length
+  if (attachUrl) warnings.push(`本次电子正文 ${contentChars} 字符，可能只是节选（接口支持 page_index 续页）；完整表述以公告附件 PDF 为准`)
+  else if (contentChars) warnings.push(`本次电子正文 ${contentChars} 字符，可能只是节选；未提供附件 PDF，无法核对全文`)
+  const noticeDate = normalizeEmDate(d.notice_date)
+  return {
+    identity: {
+      artCode, title,
+      codes: [...codes].sort(),
+      ...(textOf(d.short_name) ? { shortName: textOf(d.short_name) } : {}),
+      ...(noticeDate ? { noticeDate } : {}),
+      selfDeclared: codes.size > 0,
+    },
+    body,
+    pageIndex: Number.isFinite(Number(requested.pageIndex)) ? Number(requested.pageIndex) : 1,
+    contentChars,
+    partial: true,
+    ...(attachUrl ? { attachUrl } : {}),
+    warnings,
+  }
+}
+
+export interface AnnouncementVerification {
+  ok: boolean
+  expectedCode: string
+  identity: AnnouncementIdentity
+  problems: string[]
+}
+
+/** 归属核验：文档自述代码必须包含请求代码；声明了标题时标题必须一致。 */
+export function verifyAnnouncementIdentity(
+  content: Pick<AnnouncementContent, 'identity'>,
+  expected: { code: string; title?: string },
+): AnnouncementVerification {
+  const { identity } = content
+  const expectedCode = normalizeAShareCode(String(expected.code ?? '')) ?? String(expected.code ?? '').trim()
+  const problems: string[] = []
+  if (!expectedCode) {
+    // 未声明代码时无法判定归属；仍要求文档自述代码，否则连"这是哪家公司"都不能说。
+    if (!identity.selfDeclared) problems.push('文档自身未写明证券代码，无法确认归属；不能当作某只股票的原文引用')
+  } else if (!identity.selfDeclared) {
+    problems.push('文档自身未写明证券代码，无法确认归属；拒绝作为该标的原文引用')
+  } else if (!identity.codes.includes(expectedCode)) {
+    const owner = `${identity.shortName ? `${identity.shortName}（` : ''}${identity.codes.join('、')}${identity.shortName ? '）' : ''}`
+    problems.push(`文档属于 ${owner}，不是请求的 ${expectedCode}`)
+  }
+  if (expected.title) {
+    const want = normalizeAnnouncementTitle(expected.title)
+    const got = normalizeAnnouncementTitle(identity.title)
+    if (want && got !== want) problems.push(`标题不一致：期望「${expected.title}」，文档是「${identity.title}」`)
+  }
+  return { ok: problems.length === 0, expectedCode, identity, problems }
 }
 
 /** 行级详情页：优先用行内证券代码，缺失时回退到调用参数；都非法则不给 URL。 */
@@ -1014,6 +1178,38 @@ export function createEmMarketDetail(deps: EmMarketDetailDeps = {}): EmMarketDet
       return run('公告', source, REFERER_DATA, (raw) => parseAnnouncements(raw, { code: code6 }), EM_DETAIL_UNITS.announcements)
     },
 
+    async getAnnouncementContent(artCode, opts = {}) {
+      const fetchedAt = now().toISOString()
+      let source: string = EM_MARKET_DETAIL_ENDPOINTS.announcementContent
+      try {
+        source = buildAnnouncementContentUrl(artCode, opts.pageIndex ?? 1)
+      } catch (err) {
+        return { ok: false, source, fetchedAt, error: errorMessage(err) }
+      }
+      try {
+        const raw = await fetchJson(source, REFERER_DATA)
+        const content = parseAnnouncementContent(raw, { artCode: String(artCode).trim(), pageIndex: opts.pageIndex })
+        // 声明了代码就必须核验；没声明也要把 selfDeclared 与 warnings 带回去，不默认可信。
+        const verification = verifyAnnouncementIdentity(content, {
+          code: opts.expectedCode ?? '',
+          ...(opts.expectedTitle ? { title: opts.expectedTitle } : {}),
+        })
+        return {
+          ok: true, source, fetchedAt,
+          identity: content.identity,
+          verification,
+          body: content.body,
+          ...(content.attachUrl ? { attachUrl: content.attachUrl } : {}),
+          contentChars: content.contentChars,
+          partial: content.partial,
+          pageIndex: content.pageIndex,
+          ...(content.warnings.length ? { warnings: content.warnings } : {}),
+        }
+      } catch (err) {
+        return { ok: false, source, fetchedAt, error: `${errorMessage(err)}（未取得正文即失败，不返回任何"大概是这份"的内容）` }
+      }
+    },
+
     async getDividends(code, opts = {}) {
       let source: string = EM_MARKET_DETAIL_ENDPOINTS.datacenter
       try {
@@ -1122,8 +1318,9 @@ export function createEmMarketDetail(deps: EmMarketDetailDeps = {}): EmMarketDet
         count: rows.length,
         fetchedAt,
         ...(warnings.length ? { warnings } : {}),
-        ...(forecast.total !== undefined || express.total !== undefined
-          ? { total: (forecast.total ?? 0) + (express.total ?? 0) }
+        // 两边都成功才给合计；一边失败时 total 只能是部分口径，不能冒充满口径总数。
+        ...(forecast.ok && express.ok && forecast.total !== undefined && express.total !== undefined
+          ? { total: forecast.total + express.total }
           : {}),
         ...(forecast.ok && express.ok ? {} : { partial: true }),
       }

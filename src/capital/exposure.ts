@@ -110,7 +110,8 @@ export function computeExposure(
   const warnings: string[] = []
   if (unpriced.length > 0) warnings.push(`未定价资产 ${unpriced.length} 个（${unpriced.slice(0, 4).join('、')}${unpriced.length > 4 ? '…' : ''}）：未计入权重与集中度`)
   if (missingFx.size > 0) warnings.push(`缺汇率 ${[...missingFx].join('/')} → ${base}：不给单一总额`)
-  if (rows.some((r) => r.stale)) warnings.push('存在过期价格：权重可能失真')
+  if (rows.some((r) => r.stale && !r.priceAsOf)) warnings.push('存在未注明日期的价格：权重不能声称是某一日的时点估值')
+  if (rows.some((r) => r.stale && r.priceAsOf)) warnings.push('存在过期价格：权重可能失真')
 
   return {
     baseCurrency: base,

@@ -78,6 +78,7 @@
     "test:product-copy": "tsx scripts/test_product_copy.ts",
     "test:product-integrity": "tsx scripts/test_product_integrity.ts",
     "test:data-integrity": "tsx scripts/test_data_integrity.ts",
+    "test:truthfulness": "tsx scripts/test_truthfulness.ts",
     "test:review-safety": "tsx scripts/test_review_safety.ts",
     "test:chart-edge-cases": "tsx scripts/test_chart_edge_cases.ts",
     "test:intraday-tool": "tsx scripts/test_intraday_tool.ts",

@@ -1,5 +1,6 @@
 import type { FinanceDataService } from './data/service.js'
 import { routeCode } from './data/service.js'
+import { staleness } from './data/metric.js'
 import type { AssetType, IndexQuote, LiveQuote, LiveSnapshot, StockQuote } from './types.js'
 
 // Capabilities surfaced as "可用接口" health in the finance panel.
@@ -113,6 +114,11 @@ async function buildQuotes(
       spark: sparkBy.get(`${it.type}:${it.code}`),
       provider: batched ? batch?.provider : undefined,
       asOf: batched?.asOf ?? single?.quote?.asOf,
+      ...(() => {
+        const asOf = batched?.asOf ?? single?.quote?.asOf
+        if (!asOf) return {}
+        return { stale: staleness(asOf, it.type === 'fund' ? 't1' : 'intraday') }
+      })(),
       error: hasPrice ? undefined : (single?.error ?? '暂无行情'),
     }
   })

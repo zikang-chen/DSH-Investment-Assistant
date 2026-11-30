@@ -227,7 +227,7 @@ export function registerFollowTools(
     if (!existing && (!prev || fresh.length)) {
       const snapshot: FollowSnapshot = {
         targetId: target.id, filingKey, form: 'PTR',
-        filedAt: trades[0]?.disclosureDate ?? today(), capturedAt: new Date().toISOString(),
+        filedAt: trades[0]?.disclosureDate ?? '', capturedAt: new Date().toISOString(),
         data: { trades },
       }
       await follow.recordSnapshot(snapshot)
@@ -294,7 +294,8 @@ export function registerFollowTools(
     if (!shadow) throw new Error('还没有纸面复刻：先 follow_replicate { id, capital }')
     let positions = shadow.positions
     const entrySnap = latestSnapshot(state.snapshots, target.id, shadow.entryFilingKey)
-    const filedAt = entrySnap?.filedAt ?? today()
+    // 复刻入场时点取快照自身记录（披露日 → 抓取时间 → 组合创建时间），不拿"今天"冒充披露日。
+    const filedAt = entrySnap?.filedAt || entrySnap?.capturedAt?.slice(0, 10) || shadow.openedAt.slice(0, 10)
     // 1) 现价：一次批量报价
     const withTicker = positions.filter((p) => p.ticker)
     if (withTicker.length) {

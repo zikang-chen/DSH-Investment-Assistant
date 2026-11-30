@@ -349,7 +349,7 @@ export function registerInvestmentTools(ctx: Context, deps: InvestmentToolDeps):
       adviceId: { type: 'string', required: true },
       outcome: { type: 'string', required: true, enum: ['supported', 'contradicted', 'inconclusive'] },
       note: { type: 'string', required: true, description: '为什么这样判定（引用数据）' },
-      dataAsOf: { type: 'string', description: '复盘依据的数据日期 YYYY-MM-DD' },
+      dataAsOf: { type: 'string', required: true, description: '复盘依据的数据日期 YYYY-MM-DD（必填；不能用今天顶替，不得为未来）' },
       conditionTriggered: { type: 'boolean', description: '建议的入场/减仓条件是否真的触发' },
       invalidationTriggered: { type: 'boolean', description: '是否触发了失效条件' },
       benchmarkNote: { type: 'string', description: '同期基准比较（如沪深300 涨跌幅）' },
@@ -358,10 +358,18 @@ export function registerInvestmentTools(ctx: Context, deps: InvestmentToolDeps):
     async execute(args) {
       try {
         await ensure()
+        const reviewDataAsOf = String(args.dataAsOf ?? '').trim().slice(0, 10)
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(reviewDataAsOf) || !Number.isFinite(Date.parse(`${reviewDataAsOf}T00:00:00Z`))
+          || new Date(`${reviewDataAsOf}T00:00:00Z`).toISOString().slice(0, 10) !== reviewDataAsOf) {
+          return asJson({ ok: false, error: 'dataAsOf 必填且须为有效 YYYY-MM-DD：复盘必须写明依据哪天的数据，不能用今天顶替' })
+        }
+        if (reviewDataAsOf > new Date().toISOString().slice(0, 10)) {
+          return asJson({ ok: false, error: `dataAsOf ${reviewDataAsOf} 在未来：不能用尚未发生的数据复盘` })
+        }
         const advice = await deps.store.review(String(args.adviceId ?? ''), {
           outcome: String(args.outcome ?? 'inconclusive') as 'supported' | 'contradicted' | 'inconclusive',
           note: String(args.note ?? ''),
-          dataAsOf: args.dataAsOf ? String(args.dataAsOf) : new Date().toISOString().slice(0, 10),
+          dataAsOf: reviewDataAsOf,
           ...(args.conditionTriggered === undefined ? {} : { conditionTriggered: args.conditionTriggered === true }),
           ...(args.invalidationTriggered === undefined ? {} : { invalidationTriggered: args.invalidationTriggered === true }),
           ...(args.benchmarkNote ? { benchmarkNote: String(args.benchmarkNote) } : {}),
