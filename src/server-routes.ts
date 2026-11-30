@@ -552,7 +552,7 @@ export function registerRoutes(
           try {
             const store = capital.current
             if (!store.isLoaded()) await store.load()
-            const events = store.listEvents({ limit: 5000 })
+            const events = store.allEvents()
             const state = deriveState(events)
             const accounts = store.listAccounts()
             return sendJson(res, 200, {

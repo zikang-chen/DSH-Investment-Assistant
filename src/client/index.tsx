@@ -14,7 +14,7 @@ import { KlineChart } from './kline-chart.js'
 import { IntradayView } from './intraday-view.js'
 import { InstrumentBar, loadFocus, normalizeFocus, saveFocus, focusQuoteKey, type InstrumentFocus } from './instrument-focus.js'
 import { InstrumentRelated } from './instrument-related.js'
-import { TodayBrief, holdingMoves } from './today-brief.js'
+import { TodayBrief, holdingMoveSummary } from './today-brief.js'
 import { buildTeamPlan, renderTeamPrompt } from '../team/team-plan.js'
 import { MarketChart } from './market-chart.js'
 import { StateCapitalPanel, type StateCapitalTargetView, type StateCapitalCatalogEntry } from './state-capital-panel.js'
@@ -2733,6 +2733,9 @@ function ResearchView(props: { requestedId?: string }) {
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState<'time' | 'code' | 'none'>('time')
   const [detail, setDetail] = useState<VaultDetail>()
+  const detailIdRef = useRef<string | undefined>(undefined)
+  detailIdRef.current = detail?.item.id
+  const openSequenceRef = useRef(0)
   /** 用户已关闭/归档/删除的详情 id：总线事件不得把它弹回前台（SSE 与 close 的竞态）。 */
   const dismissedRef = useRef<string | undefined>(undefined)
   const [raw, setRaw] = useState(false)
@@ -2742,7 +2745,12 @@ function ResearchView(props: { requestedId?: string }) {
   const [editPreview, setEditPreview] = useState(false)
   /** 编辑器正文的基线值（进入编辑时快照），用于判断是否"未保存"。 */
   const [editorBase, setEditorBase] = useState('')
-  const [note, setNote] = useState('')
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({})
+  const note = detail ? noteDrafts[detail.item.id] ?? '' : ''
+  const setNote = (value: string | ((previous: string) => string)) => {
+    const id = detail?.item.id
+    if (id) setNoteDrafts(previous => ({ ...previous, [id]: typeof value === 'function' ? value(previous[id] ?? '') : value }))
+  }
   const [hint, setHint] = useState('')
   const [busy, setBusy] = useState(false)
   /** 无法直连对话时的兜底：把提问摊开给用户手抄。 */
@@ -2769,9 +2777,10 @@ function ResearchView(props: { requestedId?: string }) {
 
   /** 读一条资料：正文（去掉 frontmatter）+ 磁盘原文 + 文件 mtime。 */
   const open = useCallback(async (id: string) => {
+    const sequence = ++openSequenceRef.current
     try {
       const r = await apiGet<VaultDetail>(`/research?id=${encodeURIComponent(id)}&raw=1`)
-      if (!r.ok) return
+      if (!r.ok || r.item?.id !== id || sequence !== openSequenceRef.current) return
       // fetch 期间用户可能已关闭/归档本条：不再弹回（响应落地时复查闩锁）。
       if (dismissedRef.current === id) return
       setDetail(r)
@@ -2800,6 +2809,8 @@ function ResearchView(props: { requestedId?: string }) {
   const close = () => {
     if (editing && editor !== editorBase && !window.confirm('正文还有未保存的修改。确认放弃修改并关闭？')) return
     if (detail) dismissedRef.current = detail.item.id
+    openSequenceRef.current++
+    detailIdRef.current = undefined
     setDetail(undefined); setEditing(false); setRaw(false)
   }
 
@@ -3071,9 +3082,10 @@ function ResearchView(props: { requestedId?: string }) {
                   style: { ...S.btn, padding: '2px 8px' },
                   disabled: busy || !note.trim(),
                   onClick: async () => {
-                    await act('/research/note', { id: it.id, note: note.trim() })
-                    setNote('')
-                    await open(it.id)
+                    const submitted = note
+                    if (!await act('/research/note', { id: it.id, note: submitted.trim() })) return
+                    setNote(current => current === submitted ? '' : current)
+                    if (detailIdRef.current === it.id) await open(it.id)
                     await load()
                   },
                 }, '追加')),
@@ -3089,8 +3101,11 @@ function ResearchView(props: { requestedId?: string }) {
                 onClick: async () => {
                   // 先上闩：归档/恢复的总线事件在 await 期间就可能到达，不得把详情弹回。
                   dismissedRef.current = it.id
-                  await act('/research/archive', { id: it.id, restore: it.status === 'archived' })
-                  close()
+                  if (!await act('/research/archive', { id: it.id, restore: it.status === 'archived' })) {
+                    if (dismissedRef.current === it.id) dismissedRef.current = undefined
+                    return
+                  }
+                  if (detailIdRef.current === it.id) close()
                   await load()
                 },
               }, it.status === 'archived' ? '恢复' : '归档'),
@@ -4419,11 +4434,10 @@ function PanelBody(props: {
     }) : null,
     h('div', { className: 'fia-panel-content' },
       tab === 'home' ? h(TodayBrief, {
-        moves: holdingMoves(data.holdings, (code, type) => {
+        ...holdingMoveSummary(data.holdings, (code, type) => {
           const quote = quoteBy.get(keyOf(code, (type ?? 'stock') as AssetType))
           return quote ? { changePct: quote.changePercent } : undefined
         }),
-        holdingCount: data.holdings.length,
         ...(data.at ? { liveAt: data.at } : {}),
         get: apiGet,
         onOpenQuotes: () => { selectTab('quotes') },

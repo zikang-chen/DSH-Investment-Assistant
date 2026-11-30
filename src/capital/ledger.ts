@@ -26,6 +26,8 @@ import {
 interface AccountsFile { version: 1; updatedAt: string; accounts: CapitalAccount[] }
 interface EventsFile { version: 1; updatedAt: string; events: CapitalEvent[] }
 interface BatchesFile { version: 1; updatedAt: string; batches: ImportBatch[] }
+export interface CapitalEventFilter { accountId?: string; assetId?: string; from?: string; to?: string; eventType?: EventType }
+export interface CapitalEventQuery extends CapitalEventFilter { limit?: number; offset?: number; order?: 'asc' | 'desc' }
 
 export interface AppendResult {
   event: CapitalEvent
@@ -135,10 +137,14 @@ export class CapitalStore {
   }
 
   async load(): Promise<void> {
+    this.loaded = false
     await mkdir(this.dir, { recursive: true })
-    this.accounts = await this.readJson<CapitalAccount[]>(this.accountsPath, [])
-    this.events = await this.readJson<CapitalEvent[]>(this.eventsPath, [])
-    this.batches = await this.readJson<ImportBatch[]>(this.batchesPath, [])
+    const [accounts, events, batches] = await Promise.all([
+      this.readJson<CapitalAccount[]>(this.accountsPath, []),
+      this.readJson<CapitalEvent[]>(this.eventsPath, []),
+      this.readJson<ImportBatch[]>(this.batchesPath, []),
+    ])
+    this.accounts = accounts; this.events = events; this.batches = batches
     this.loaded = true
   }
 
@@ -148,11 +154,13 @@ export class CapitalStore {
 
   private async readJson<T>(file: string, fallback: T): Promise<T> {
     try {
-      const parsed = JSON.parse(await readFile(file, 'utf8')) as { data?: T }
-      return (parsed.data ?? fallback) as T
+      const parsed = JSON.parse(await readFile(file, 'utf8')) as { data?: T } | null
+      if (!parsed || !Array.isArray(parsed.data)) throw new Error('账本文件缺少有效的 data 列表')
+      return parsed.data
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.log?.warn('capital file unreadable', { file, error: String(err) })
-      return fallback
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback
+      this.log?.warn('capital file unreadable', { file, error: String(err) })
+      throw new Error(`资本账本读取失败，拒绝按空账本覆盖：${path.basename(file)}（${err instanceof Error ? err.message : String(err)}）`)
     }
   }
 
@@ -193,10 +201,9 @@ export class CapitalStore {
 
   // ------------------------------------------------------------------ events
 
-  /** All events in occurrence order, excluding ones superseded by a correction. */
-  listEvents(filter: { accountId?: string; assetId?: string; from?: string; to?: string; eventType?: EventType; limit?: number } = {}): CapitalEvent[] {
+  /** Complete active ledger, chronologically ordered. Calculation inputs must never be paged. */
+  allEvents(filter: CapitalEventFilter = {}): CapitalEvent[] {
     const superseded = new Set(this.events.map((e) => e.correctionOf).filter(Boolean))
-    const limit = Math.max(1, Math.min(5000, filter.limit ?? 500))
     return this.events
       .filter((e) => !superseded.has(e.eventId))
       .filter((e) => {
@@ -208,7 +215,24 @@ export class CapitalStore {
         return true
       })
       .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.createdAt.localeCompare(b.createdAt))
-      .slice(0, limit)
+  }
+
+  /** Presentation query; filtering and correction handling always precede pagination. */
+  queryEvents(filter: CapitalEventQuery = {}) {
+    const limit = filter.limit ?? 500, offset = filter.offset ?? 0, order = filter.order ?? 'asc'
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5000) throw new Error('limit 只支持 1–5000')
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('offset 必须是非负整数')
+    if (order !== 'asc' && order !== 'desc') throw new Error('order 只支持 asc / desc')
+    const matched = this.allEvents(filter)
+    if (order === 'desc') matched.reverse()
+    const events = matched.slice(offset, offset + limit)
+    return { events, count: events.length, total: matched.length, limit, offset, order,
+      nextOffset: offset + events.length < matched.length ? offset + events.length : null }
+  }
+
+  /** Compatibility list API: bounded display reads, never use as financial engine input. */
+  listEvents(filter: CapitalEventQuery = {}): CapitalEvent[] {
+    return this.queryEvents({ ...filter, limit: Math.max(1, Math.min(5000, filter.limit ?? 500)) }).events
   }
 
   /** Append one event; identical events are returned instead of duplicated. */

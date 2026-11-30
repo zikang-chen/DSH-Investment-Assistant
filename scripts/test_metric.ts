@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { EARLY_CLOSE_DATES, conflictOf, isEarlyClose, metric, sessionOf, staleness } from '../src/data/metric.js'
 import { parseTreasuryCurve, pickTerms, treasuryDate } from '../src/data/us-real-yields.js'
+import { registerMetricTools } from '../src/tools/metrics.js'
 
 let checks = 0
 function check(name: string, run: () => void) { run(); checks++; console.log('PASS', name) }
@@ -91,6 +92,95 @@ check('接线：三个新工具已注册，且不写任何持久状态', () => {
   assert.match(historyTools, /name: 'get_history_coverage'/)
   // 全球快照每行带元信息
   assert.match(register, /meta: \{ unit: '指数点\/合约价（随品种）'/)
+})
+
+// Invoke the registered production tool, not a duplicated premium formula.
+const tools: Record<string, { execute(args: Record<string, unknown>, exec: object): Promise<any>; parameters: { properties: Record<string, unknown> } }> = {}
+registerMetricTools({ tools: { register: (tool: typeof tools[string] & { name: string }) => { tools[tool.name] = tool } } } as never)
+const premium = async (args: Record<string, unknown>) => {
+  const saved = Date.now
+  Date.now = () => NOW
+  try { return await tools.check_etf_premium.execute(Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined)), {}) }
+  catch (error) {
+    if ((error as { code?: string }).code === 'INVALID_ARGS') return { ok: false, error: String(error) }
+    throw error
+  }
+  finally { Date.now = saved }
+}
+const sameDay = { sourcePremium: 5, price: 1.05, nav: 1, navAsOf: '2026-11-24', priceAsOf: '2026-11-24', sourceAsOf: '2026-11-24' }
+async function checkAsync(name: string, run: () => Promise<void>) { await run(); checks++; console.log('PASS', name) }
+
+await checkAsync('溢价来源日期未知时不得套用价格日期或宣称一致', async () => {
+  const r = await premium({ ...sameDay, sourceAsOf: undefined })
+  assert.equal(r.ok, true)
+  assert.equal(r.comparable, false)
+  assert.equal(r.verdict, 'not-comparable')
+  assert.equal(r.source.asOf, null)
+  assert.equal(r.source.stale, 'unknown')
+  assert.equal(r.conflict, false)
+})
+
+await checkAsync('T+1净值或陈旧来源日期与价格日期不一致时不作冲突比较', async () => {
+  const t1 = await premium({ ...sameDay, navAsOf: '2026-11-23' })
+  assert.equal(t1.comparable, false)
+  assert.equal(t1.computed, null)
+  assert.match(t1.reasons.join(';'), /T\+1/)
+  const stale = await premium({ ...sameDay, sourcePremium: 25, sourceAsOf: '2026-10-01' })
+  assert.equal(stale.comparable, false)
+  assert.equal(stale.source.asOf, '2026-10-01')
+  assert.equal(stale.source.stale, 'stale')
+  assert.equal(stale.conflict, false, '不同日期不得制造数值冲突')
+  assert.equal(stale.diffPct, undefined)
+})
+
+await checkAsync('严格日期校验：相同垃圾字符串/不存在日期/未来日期不算可比', async () => {
+  for (const day of ['unknown', '2026-02-30', '2026-11-25', '2099-01-01']) {
+    const r = await premium({ ...sameDay, navAsOf: day, priceAsOf: day, sourceAsOf: day })
+    assert.equal(r.comparable, false, day)
+    assert.equal(r.verdict, 'not-comparable')
+    assert.equal(r.source.stale, 'unknown')
+  }
+  for (const field of ['priceAsOf', 'navAsOf', 'sourceAsOf']) {
+    assert.equal((await premium({ ...sameDay, [field]: '' })).comparable, false, field)
+  }
+})
+
+await checkAsync('同日一致/冲突/容差边界，与元信息独立一致', async () => {
+  const r = await premium(sameDay)
+  assert.equal(r.comparable, true)
+  assert.equal(r.computed.value, 5)
+  assert.equal(r.verdict, 'consistent')
+  assert.equal(r.source.asOf, '2026-11-24')
+  const conflict = await premium({ ...sameDay, sourcePremium: 22.56 })
+  assert.equal(conflict.verdict, 'conflict')
+  assert.equal(conflict.diffPct, 17.56)
+  const boundary = await premium({ ...sameDay, sourcePremium: 6, tolerancePct: 1 })
+  assert.equal(boundary.verdict, 'consistent')
+  assert.equal((await premium({ ...sameDay, sourcePremium: 6.0001, tolerancePct: 1 })).verdict, 'conflict')
+  const historical = await premium({ ...sameDay, navAsOf: '2026-01-01', priceAsOf: '2026-01-01', sourceAsOf: '2026-01-01' })
+  assert.equal(historical.comparable, true, '历史同日数据仍可作历史算术对照，不等于实时可引用')
+  assert.equal(historical.source.stale, 'stale')
+  assert.match(historical.guidance, /历史|实时/)
+  assert.match(r.guidance, /不.*套利|非.*套利/)
+})
+
+await checkAsync('数值输入：null不能冒充0，负容差/非有限数拒绝，缺价格净值不计算', async () => {
+  for (const value of [null, '', '5', Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal((await premium({ ...sameDay, sourcePremium: value })).ok, false)
+  }
+  for (const tolerance of [-1, Number.NaN, Number.POSITIVE_INFINITY, null]) {
+    assert.equal((await premium({ ...sameDay, tolerancePct: tolerance })).ok, false)
+  }
+  for (const value of [undefined, null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const field of ['nav', 'price']) {
+      const r = await premium({ ...sameDay, [field]: value })
+      assert.ok(r.ok === false || r.comparable === false, `${field}=${String(value)} must be rejected or not comparable`)
+    }
+  }
+  const overflow = await premium({ ...sameDay, price: Number.MAX_VALUE, nav: Number.MIN_VALUE })
+  assert.equal(overflow.comparable, false, '有限输入的比值溢出不能被标记为一致')
+  assert.equal(overflow.computed, null)
+  assert.ok(tools.check_etf_premium.parameters.properties.sourceAsOf, '注册schema应暴露来源自身日期')
 })
 
 console.log(`\n[metric] ${checks} 组通过（离线；未验证上游可达性）`)

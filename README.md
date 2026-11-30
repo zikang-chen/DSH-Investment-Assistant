@@ -127,6 +127,7 @@ npm run test:instrument-related # 标的关联与今日要点
 npm run test:team-plan       # 研究小组分工简报与边界
 npm run test:review-safety   # 研究正文与证据请求的竞态/丢稿
 npm run test:product-copy    # 可见文案只查界面文本
+npm run test:product-integrity # 大账本全量计算/分页、读取竞态、批注失败不丢稿
 npm run test:state-capital   # 国家资本主体、来源、差分、工具与面板契约
 npm run test:vault-index     # 外部索引改写、损坏、删除与有界重试
 npm run test:research-evidence # 日期/原文/摘要/缺失正文的Agent读取契约
@@ -153,7 +154,7 @@ Windows 上 `test:offline` 与 `test:personal` 依赖 POSIX 脚本语义，会�
 | 数值口径与数据缺口 | [数值元信息](<docs/data-metrics.md>) |
 | 政策与白皮书采集 | [政策采集](<docs/policy-collection.md>) |
 | 数据源与实测状态 | [数据源审计](<docs/data-source-audit.md>) · [中国免费数据集](<docs/free-cn-datasets.md>) |
-| 页面组织与跳转 | [页面跳转](<docs/product-navigation.md>) |
+| 页面组织与跳转 | [页面跳转](<docs/product-navigation.md>) · [产品复审与竞品核查](<docs/product-review-2026-11.md>) |
 | Windows 环境 | [运行说明](<docs/windows-powershell-fix.md>) |
 | 架构、贡献、安全 | [架构](<docs/architecture.md>) · [CONTRIBUTING](CONTRIBUTING.md) · [SECURITY](SECURITY.md) |
 

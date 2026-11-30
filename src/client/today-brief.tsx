@@ -29,8 +29,31 @@ export function holdingMoves(
   return rows.sort((a, b) => Math.abs(b.changePct) - Math.abs(a.changePct))
 }
 
+export function holdingMoveSummary(
+  holdings: ReadonlyArray<{ code: string; name?: string; type?: string }>,
+  quoteOf: (code: string, type?: string) => { changePct?: number | null } | undefined,
+) {
+  let quotedHoldingCount = 0
+  const quotes = new Map(holdings.map(holding => {
+    const quote = quoteOf(holding.code, holding.type)
+    if (typeof quote?.changePct === 'number' && Number.isFinite(quote.changePct)) quotedHoldingCount++
+    return [`${holding.type ?? 'stock'}:${holding.code}`, quote] as const
+  }))
+  return { holdingCount: holdings.length, quotedHoldingCount,
+    moves: holdingMoves(holdings, (code, type) => quotes.get(`${type ?? 'stock'}:${code}`)) }
+}
+export function holdingMovesText(moves: HoldingMove[], holdingCount: number, quotedHoldingCount = 0): string {
+  if (!holdingCount) return '还没有持仓'
+  if (!quotedHoldingCount) return '行情缺失，无法判断异动'
+  const known = moves.length
+    ? moves.slice(0, 3).map(m => `${m.name || m.code} ${m.changePct >= 0 ? '+' : ''}${m.changePct.toFixed(2)}%`).join(' · ')
+    : `暂无 ±${MOVE_THRESHOLD}% 已知异动`
+  return `已核 ${quotedHoldingCount}/${holdingCount} · ${known}${quotedHoldingCount < holdingCount ? ` · ${holdingCount - quotedHoldingCount} 项行情未知` : ''}`
+}
+
 export interface TodayBriefProps {
   moves: HoldingMove[]
+  quotedHoldingCount?: number
   /** 持仓条数，用于区分「没有异动」与「没有持仓」。 */
   holdingCount: number
   /** 面板行情时间；为空表示还没有取到行情。 */
@@ -71,11 +94,7 @@ export function TodayBrief(props: TodayBriefProps) {
         style: { padding: '1px 8px', borderRadius: 999, border: '1px solid var(--fia-border)', background: 'transparent',
           fontSize: 11, cursor: 'pointer' } }, action))
 
-  const moveText = props.holdingCount === 0
-    ? '还没有持仓'
-    : props.moves.length
-      ? props.moves.slice(0, 3).map((m) => `${m.name || m.code} ${m.changePct >= 0 ? '+' : ''}${m.changePct.toFixed(2)}%`).join(' · ')
-      : props.liveAt ? `持仓 ${props.holdingCount} 项，暂无 ±${MOVE_THRESHOLD}% 异动` : '行情还没取到，无法判断异动'
+  const moveText = holdingMovesText(props.moves, props.holdingCount, props.quotedHoldingCount)
 
   return h('section', { 'aria-label': '今日要点',
     style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px', marginBottom: 10,

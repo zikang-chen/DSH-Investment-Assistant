@@ -256,9 +256,9 @@ check('static: unavailable datasets disable the test button and are never auto-f
 })
 
 check('static: outcome shows ok/asOf/rowCount/first-3 fields/elapsed and real error; failure is role=alert', () => {
-  assert.match(view, /ok：\{String\(outcome\.ok\)\}/)
-  assert.match(view, /asOf：\{formatAsOf\(outcome\.asOf\)\}/)
-  assert.match(view, /rowCount：\{outcome\.rowCount == null \? '—' : String\(outcome\.rowCount\)\}/)
+  assert.match(view, /取数成功：\{outcome\.ok \? '是' : '否'\}/)
+  assert.match(view, /数据时点：\{formatAsOf\(outcome\.asOf\)\}/)
+  assert.match(view, /数据行数：\{outcome\.rowCount == null \? '—' : String\(outcome\.rowCount\)\}/)
   assert.match(view, /耗时：\{formatDuration\(outcome\.elapsedMs\)\}/)
   assert.match(view, /firstRowPreview\(outcome\.firstRow, 3\)/)
   assert.match(view, /role=\{outcome\.ok \? 'status' : 'alert'\}/)

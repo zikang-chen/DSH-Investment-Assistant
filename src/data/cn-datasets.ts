@@ -70,6 +70,15 @@ export function defaultRunner(args: string[]): Promise<string> {
       },
       (error, stdout, stderr) => {
         if (error) {
+          // The bridge deliberately exits 1 for ok:false. Preserve its reason
+          // (not just "Command failed"), but never accept success after a crash.
+          try {
+            const payload = parseJsonLine(String(stdout ?? ''))
+            if (payload && typeof payload === 'object' && (payload as Record<string, unknown>).ok === false) {
+              resolve(String(stdout).trim())
+              return
+            }
+          } catch { /* No valid rejection JSON: surface the process failure. */ }
           reject(new Error(`${error.message}${stderr ? ` | ${String(stderr).slice(0, 300)}` : ''}`))
           return
         }
@@ -144,7 +153,49 @@ export interface FetchCnOptions {
   now?: () => number
 }
 
+function indexDay(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const text = String(value).trim().replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null
+  const time = Date.parse(`${text}T00:00:00Z`)
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === text ? text : null
+}
+
+/** Defence in depth: an old/broken bridge must not cache out-of-window index rows. */
+function checkIndexWindow(result: CnDatasetResult, start: string | null, end: string | null): CnDatasetResult {
+  if (!result.ok) return result
+  const fail = (error: string): CnDatasetResult => ({ ok: false, dataset: result.dataset, provider: result.provider, error })
+  const period = result.periodField || '日期'
+  const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+  const days: string[] = []
+  for (const row of result.rows ?? []) {
+    const day = indexDay(row?.[period])
+    if (!day) return fail('指数日线缺少有效日期，无法核验请求范围')
+    if (day > todayCn || (start && day < start) || (end && day > end)) {
+      return fail(`指数日线 ${day} 超出请求范围或属于未来日期；拒绝窗口不匹配的成功响应`)
+    }
+    days.push(day)
+  }
+  const latest = days.sort().at(-1) ?? null
+  if ((result.asOf === null ? null : indexDay(result.asOf)) !== latest || (result.asOf !== null && !indexDay(result.asOf))) {
+    return fail('指数日线 asOf 与返回行的最新统计日期不一致；不能用抓取时间或窗口外日期替代')
+  }
+  return result
+}
+
 export async function fetchCnDataset(dataset: string, options: FetchCnOptions = {}): Promise<CnDatasetResult> {
+  let start: string | null = null
+  let end: string | null = null
+  if (dataset === 'CN_INDEX_DAILY') {
+    for (const name of ['start_date', 'end_date'] as const) {
+      if (options.params?.[name] === undefined) continue
+      const day = indexDay(options.params[name])
+      if (!day) return { ok: false, dataset, error: `请求日期范围无效：${name} 必须是有效的 YYYY-MM-DD 或 YYYYMMDD` }
+      if (name === 'start_date') start = day
+      else end = day
+    }
+    if (start && end && start > end) return { ok: false, dataset, error: '请求日期范围无效：start_date 晚于 end_date' }
+  }
   const key = `${dataset}|${JSON.stringify(options.params ?? {})}|${options.limit ?? 0}`
   const now = options.now ?? Date.now
   if (options.cache !== false) {
@@ -159,6 +210,7 @@ export async function fetchCnDataset(dataset: string, options: FetchCnOptions = 
   try {
     const out = await runner(args)
     result = normalizeCnDataset(parseJsonLine(out))
+    if (dataset === 'CN_INDEX_DAILY') result = checkIndexWindow(result, start, end)
   } catch (err) {
     result = { ok: false, dataset, error: err instanceof Error ? err.message : String(err) }
   }

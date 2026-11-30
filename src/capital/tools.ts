@@ -10,6 +10,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { Logger } from '../log.js'
 import type { CapitalStore } from './ledger.js'
+import { capitalTransactionsRead } from '../server-capital-read.js'
 import { deriveState, netWorth, performanceSummary, xirr, twr, type TwrPoint } from './performance.js'
 import { computeExposure, simulateWeightChange } from './exposure.js'
 import { fromCents, setFx, toCents, type FxTable, type PricePoint } from './types.js'
@@ -98,7 +99,7 @@ export function registerCapitalTools(ctx: Context, deps: CapitalToolDeps): void 
           baseCurrency: base,
           count: accounts.length,
           accounts,
-          events: deps.store.listEvents({ limit: 5000 }).length,
+          events: deps.store.allEvents().length,
           batches: deps.store.listBatches().slice(0, 5),
         })
       } catch (err) {
@@ -201,21 +202,19 @@ export function registerCapitalTools(ctx: Context, deps: CapitalToolDeps): void 
       eventType: { type: 'string', enum: ['DEPOSIT', 'WITHDRAWAL', 'BUY', 'SELL', 'DIVIDEND', 'INTEREST', 'FEE', 'TAX', 'FX_CONVERSION', 'INTERNAL_TRANSFER', 'SPLIT', 'CORPORATE_ACTION', 'ADJUSTMENT'] },
       from: { type: 'string', description: 'YYYY-MM-DD' },
       to: { type: 'string', description: 'YYYY-MM-DD' },
-      limit: { type: 'number', description: '默认 100' },
+      limit: { type: 'number', description: '每页条数，默认100，上限5000' },
+      offset: { type: 'number', description: '从0开始；用结果nextOffset继续，不把单页当全部账本' },
+      order: { type: 'string', enum: ['asc', 'desc'], description: '日期升序asc（默认）或最新在前desc' },
     },
     output: jsonOut,
     async execute(args) {
       try {
         await ensure()
-        const events = deps.store.listEvents({
-          ...(args.accountId ? { accountId: String(args.accountId) } : {}),
-          ...(args.assetId ? { assetId: String(args.assetId) } : {}),
-          ...(args.eventType ? { eventType: args.eventType as never } : {}),
-          ...(args.from ? { from: String(args.from) } : {}),
-          ...(args.to ? { to: String(args.to) } : {}),
-          limit: Number(args.limit) > 0 ? Number(args.limit) : 100,
-        })
-        return asJson({ ok: true, count: events.length, events })
+        const params = new URLSearchParams({ limit: '100', order: 'asc' })
+        for (const key of ['accountId', 'assetId', 'eventType', 'from', 'to', 'limit', 'offset', 'order'] as const) {
+          if (args[key] !== undefined) params.set(key, String(args[key]).trim())
+        }
+        return asJson(capitalTransactionsRead(deps.store, params))
       } catch (err) {
         return asJson({ ok: false, error: err instanceof Error ? err.message : String(err) })
       }
@@ -322,7 +321,7 @@ export function registerCapitalTools(ctx: Context, deps: CapitalToolDeps): void 
     async execute(args) {
       try {
         await ensure()
-        const state = deriveState(deps.store.listEvents({ limit: 5000 }))
+        const state = deriveState(deps.store.allEvents())
         const exposure = computeExposure(
           state,
           parsePrices(args.prices),
@@ -359,7 +358,7 @@ export function registerCapitalTools(ctx: Context, deps: CapitalToolDeps): void 
         const parsed = JSON.parse(String(args.changes ?? '[]')) as Array<{ assetId?: string; targetWeight?: number }>
         if (!Array.isArray(parsed) || parsed.length === 0) return asJson({ ok: false, error: 'changes 不能为空' })
         const changes = parsed.map((c) => ({ assetId: String(c.assetId ?? ''), targetWeight: Number(c.targetWeight ?? 0) }))
-        const state = deriveState(deps.store.listEvents({ limit: 5000 }))
+        const state = deriveState(deps.store.allEvents())
         const exposure = computeExposure(state, parsePrices(args.prices), String(args.baseCurrency ?? base).toUpperCase(), parseFx(args.fx), new Date().toISOString().slice(0, 10))
         const scenario = simulateWeightChange(exposure, changes)
         return asJson({ ok: true, ...scenario, exposureNote: exposure.note })
@@ -382,7 +381,7 @@ export function registerCapitalTools(ctx: Context, deps: CapitalToolDeps): void 
     async execute(args) {
       try {
         await ensure()
-        const state = deriveState(deps.store.listEvents({ limit: 5000 }))
+        const state = deriveState(deps.store.allEvents())
         const worth = netWorth(
           state,
           parsePrices(args.prices),
@@ -417,7 +416,7 @@ export function registerCapitalTools(ctx: Context, deps: CapitalToolDeps): void 
     async execute(args) {
       try {
         await ensure()
-        const state = deriveState(deps.store.listEvents({ limit: 5000 }))
+        const state = deriveState(deps.store.allEvents())
         let valuations: TwrPoint[] | undefined
         if (args.valuations) {
           try {

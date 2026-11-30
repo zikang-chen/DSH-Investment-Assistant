@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { CapitalLedgerReader, ledgerReadForRequest, type LedgerReadState } from './capital-ledger-read.js'
+import { EVENT_LABEL } from '../capital/types.js'
 import { Button, EmptyState, MetricCard, PageHeader, StatusBadge, formatDate, formatMoney, formatNumber } from './design-system/index.js'
 import { ACCOUNT_TYPE_LABEL, CAPITAL_NETWORTH_REQUEST, capitalCurrencyRows, portfolioPrincipal, type CapitalPayload, type PortfolioSnapshot } from './capital-ui-model.js'
 import type { Deliver, DeliveryOutcome, ReadApi } from './workbench-model.js'
@@ -86,41 +88,34 @@ export interface CapitalTransactionRow {
   quantity?: number; price?: number; grossAmount?: number; netAmount?: number; fee?: number; tax?: number
   note?: string; source?: string; sourceTransactionId?: string; correctionOf?: string
 }
-export interface CapitalTransactionsPayload { ok: boolean; error?: string; events?: CapitalTransactionRow[]; count?: number; limit?: number; truncated?: boolean }
-export function capitalLedgerRequest(form: LedgerQuery, accounts: CapitalAccounts): { ok: true; path: string; title: string } | { ok: false; errors: Record<string, string> } {
+export interface CapitalTransactionsPayload { ok: boolean; error?: string; events?: CapitalTransactionRow[]; count?: number; limit?: number; total?: number; offset?: number; nextOffset?: number | null }
+export const EMPTY_LEDGER_QUERY: LedgerQuery = { accountId: '', eventType: '', assetId: '', from: '', to: '' }
+export const CAPITAL_EVENT_LABELS = EVENT_LABEL
+export function capitalLedgerRequest(form: LedgerQuery, accounts: CapitalAccounts, offset = 0): { ok: true; path: string; title: string } | { ok: false; errors: Record<string, string> } {
   const errors: Record<string, string> = {}
   if (form.accountId && !accounts.some(account => account.accountId === form.accountId)) errors.accountId = '该账户已不可用，请重新选择。'
-  if (form.eventType && !Object.hasOwn(CAPITAL_TRANSACTION_TYPES, form.eventType)) errors.eventType = '选择有效的类型。'
+  if (form.eventType && !Object.hasOwn(CAPITAL_EVENT_LABELS, form.eventType)) errors.eventType = '选择有效的类型。'
   if (form.from && !validCapitalDate(form.from)) errors.from = '填写有效的开始日期。'
   if (form.to && !validCapitalDate(form.to)) errors.to = '填写有效的结束日期。'
   if (form.from && form.to && form.from > form.to) errors.to = '结束日期不能早于开始日期。'
   if (Object.keys(errors).length) return { ok: false, errors }
-  const params = new URLSearchParams({ limit: '100' })
+  if (!Number.isSafeInteger(offset) || offset < 0) return { ok: false, errors: { offset: '页码无效，请重新查询。' } }
+  const params = new URLSearchParams({ limit: '100', offset: String(offset), order: 'desc' })
   for (const key of ['accountId', 'eventType', 'assetId', 'from', 'to'] as const) if (form[key].trim()) params.set(key, form[key].trim())
   const accountName = accounts.find(account => account.accountId === form.accountId)?.name
-  const title = [accountName || '全部账户', form.eventType ? label(form.eventType) : '全部类型', form.assetId.trim(), form.from || form.to ? `${form.from || '建账'} 至 ${form.to || '至今'}` : '全部日期'].filter(Boolean).join(' · ')
+  const title = [accountName || '全部账户', form.eventType ? CAPITAL_EVENT_LABELS[form.eventType as keyof typeof CAPITAL_EVENT_LABELS] : '全部类型', form.assetId.trim(), form.from || form.to ? `${form.from || '建账'} 至 ${form.to || '至今'}` : '全部日期'].filter(Boolean).join(' · ')
   return { ok: true, path: `/capital/transactions?${params}`, title }
 }
 function useCapitalTransactions(get: ReadApi, active: boolean, request: { path: string; title: string }, nonce = 0) {
-  const [state, setState] = useState<{ data?: CapitalTransactionsPayload; pending: boolean; error?: string; title?: string; path?: string }>({ pending: false })
-  const sequence = useRef(0)
-  const refresh = useCallback(async () => {
-    const token = ++sequence.current
-    setState(previous => ({ ...previous, pending: true, error: undefined }))
-    try {
-      const response = await get<CapitalTransactionsPayload>(request.path)
-      if (!response.ok) throw new Error(response.error || '流水读取失败')
-      if (!Array.isArray(response.events)) throw new Error('流水响应缺少记录列表')
-      if (sequence.current === token) setState({ data: response, pending: false, title: request.title, path: request.path })
-    } catch (cause) {
-      if (sequence.current === token) setState(previous => ({ ...previous, pending: false, error: cause instanceof Error ? cause.message : String(cause) }))
-    }
-  }, [get, request.path, request.title])
+  const [state, setState] = useState<LedgerReadState>({ path: '', title: '', pending: false })
+  const reader = useRef<CapitalLedgerReader | null>(null)
+  if (!reader.current) reader.current = new CapitalLedgerReader(setState)
+  const refresh = useCallback(() => reader.current!.read(get, request), [get, request.path, request.title])
   useEffect(() => {
     if (active) void refresh()
-    return () => { sequence.current++ }
+    return () => { reader.current!.cancel() }
   }, [active, refresh, nonce])
-  return [state, refresh] as const
+  return [ledgerReadForRequest(state, request), refresh] as const
 }
 
 export const capitalProductCss = `
@@ -179,8 +174,9 @@ export function CapitalProduct({ get, data, pending, error, refresh, deliver, po
   const [currencyChoice, setCurrencyChoice] = useState('')
   const [accountForm, setAccountForm] = useState<AccountDraft>({ name: '', accountType: 'securities', currency: 'CNY' })
   const [draft, setDraft] = useState<CapitalDraft>({ accountId: '', eventType: 'DEPOSIT', occurredAt: '', currency: '', assetId: '', quantity: '', unit: '', price: '', grossAmount: '', fee: '', tax: '', note: '' })
-  const [query, setQuery] = useState<LedgerQuery>({ accountId: '', eventType: '', assetId: '', from: '', to: '' })
-  const [submittedQuery, setSubmittedQuery] = useState<LedgerQuery>()
+  const [query, setQuery] = useState<LedgerQuery>({ ...EMPTY_LEDGER_QUERY })
+  const [submittedQuery, setSubmittedQuery] = useState<LedgerQuery>({ ...EMPTY_LEDGER_QUERY })
+  const [ledgerOffset, setLedgerOffset] = useState(0)
   const [ledgerNonce, setLedgerNonce] = useState(0)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [queryErrors, setQueryErrors] = useState<Record<string, string>>({})
@@ -198,10 +194,12 @@ export function CapitalProduct({ get, data, pending, error, refresh, deliver, po
   const accounts = data?.accounts ?? []
   const ledgerRequest = useMemo(() => {
     if (!submittedQuery) return { path: '', title: '' }
-    const built = capitalLedgerRequest(submittedQuery, accounts)
+    const built = capitalLedgerRequest(submittedQuery, accounts, ledgerOffset)
     return built.ok ? { path: built.path, title: built.title } : { path: '', title: '' }
-  }, [submittedQuery, accounts])
+  }, [submittedQuery, accounts, ledgerOffset])
   const [ledger, refreshLedger] = useCapitalTransactions(get, tab === 'ledger' && !!ledgerRequest.path, ledgerRequest, ledgerNonce)
+  // Manual refresh and any capital bus refresh produce a new overview snapshot.
+  useEffect(() => { setLedgerOffset(0); setLedgerNonce(value => value + 1) }, [data])
   const currencyRows = data ? capitalCurrencyRows(data) : []
   const currencies = [...new Set([...currencyRows.map(row => row.currency), ...accounts.map(account => account.baseCurrency)])].sort()
   const currency = currencies.includes(currencyChoice) ? currencyChoice : currencies[0]
@@ -236,9 +234,17 @@ export function CapitalProduct({ get, data, pending, error, refresh, deliver, po
   const queryLedger = () => {
     const result = capitalLedgerRequest(query, accounts)
     if (!result.ok) { setQueryErrors(result.errors); return }
-    setQueryErrors({}); setSubmittedQuery(query); setLedgerNonce(value => value + 1)
+    setQueryErrors({}); setSubmittedQuery({ ...query }); setLedgerOffset(0); setLedgerNonce(value => value + 1)
   }
-  const viewAccountLedger = (accountId: string) => { setTab('ledger'); setQuery(previous => ({ ...previous, accountId })); setQueryErrors({}); setEditor(undefined) }
+  const viewAccountLedger = (accountId: string) => {
+    const next = { ...EMPTY_LEDGER_QUERY, accountId }
+    setTab('ledger'); setQuery(next); setSubmittedQuery(next); setLedgerOffset(0); setLedgerNonce(value => value + 1)
+    setQueryErrors({}); setEditor(undefined)
+  }
+  const resetLedger = () => {
+    setQuery({ ...EMPTY_LEDGER_QUERY }); setSubmittedQuery({ ...EMPTY_LEDGER_QUERY }); setLedgerOffset(0)
+    setQueryErrors({}); setLedgerNonce(value => value + 1)
+  }
   const money = (value: number | null | undefined, code = currency) => code ? formatMoney(value, { currency: code, symbol: false }) : '—'
   const trade = isTrade(draft.eventType)
   const unavailable = pending || !data || !!error
@@ -288,24 +294,26 @@ export function CapitalProduct({ get, data, pending, error, refresh, deliver, po
       <Section title="交易流水" meta={ledger.data ? `${ledger.data.count ?? ledger.data.events?.length ?? 0} 笔` : undefined}><form className="fia-cw-body fia-cap-form" noValidate onSubmit={event => { event.preventDefault(); queryLedger() }}>
         <div className="fia-cap-fields">
           <Field name="accountId" title="账户" errors={queryErrors}>{(id, errorId) => <select id={id} value={query.accountId} aria-invalid={!!queryErrors.accountId} aria-describedby={errorId} onChange={event => setQuery(previous => ({ ...previous, accountId: event.target.value }))}><option value="">全部账户</option>{accounts.map(account => <option value={account.accountId} key={account.accountId}>{account.name} · {account.accountId}</option>)}</select>}</Field>
-          <Field name="eventType" title="类型" errors={queryErrors}>{(id, errorId) => <select id={id} value={query.eventType} aria-invalid={!!queryErrors.eventType} aria-describedby={errorId} onChange={event => setQuery(previous => ({ ...previous, eventType: event.target.value }))}><option value="">全部类型</option>{Object.entries(CAPITAL_TRANSACTION_TYPES).map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select>}</Field>
+          <Field name="eventType" title="类型" errors={queryErrors}>{(id, errorId) => <select id={id} value={query.eventType} aria-invalid={!!queryErrors.eventType} aria-describedby={errorId} onChange={event => setQuery(previous => ({ ...previous, eventType: event.target.value }))}><option value="">全部类型</option>{Object.entries(CAPITAL_EVENT_LABELS).map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select>}</Field>
           {(['from', 'to'] as const).map(key => <Field key={key} name={key} title={key === 'from' ? '开始日期（可选）' : '结束日期（可选）'} errors={queryErrors}>{(id, errorId) => <input id={id} type="date" value={query[key]} aria-invalid={!!queryErrors[key]} aria-describedby={errorId} onChange={event => setQuery(previous => ({ ...previous, [key]: event.target.value }))} />}</Field>)}
           <Field name="assetId" title="标的代码（可选）" errors={queryErrors}>{id => <input id={id} value={query.assetId} placeholder="如 600519 / AAPL" onChange={event => setQuery(previous => ({ ...previous, assetId: event.target.value }))} />}</Field>
         </div>
-        <div className="fia-cap-action-row"><Button type="submit" variant="primary" disabled={!data}>查询</Button><Button disabled={unavailable || sending || !accounts.length} onClick={() => openEditor('transaction')}>准备新流水</Button><Button disabled={sending} onClick={() => void submit('请引导我提供券商交易 CSV，使用 capital_ledger_import_preview 预览并列出校验、重复项和入账差异。收到文件后先做预览，等我明确确认批次再执行 capital_ledger_import_confirm；现在不要写入账本。')}>请 Agent 协助导入 CSV</Button></div>
+        <div className="fia-cap-action-row"><Button type="submit" variant="primary" disabled={!data}>查询</Button><Button onClick={resetLedger}>重置</Button><Button disabled={unavailable || sending || !accounts.length} onClick={() => openEditor('transaction')}>准备新流水</Button><Button disabled={sending} onClick={() => void submit('请引导我提供券商交易 CSV，使用 capital_ledger_import_preview 预览并列出校验、重复项和入账差异。收到文件后先做预览，等我明确确认批次再执行 capital_ledger_import_confirm；现在不要写入账本。')}>请 Agent 协助导入 CSV</Button></div>
         {Object.keys(queryErrors).length > 0 && <p className="fia-cap-form-error" role="alert">请修正标出的筛选条件。</p>}
       </form>
       <div className="fia-cw-body">
         {!ledger.data && ledger.pending ? <p className="fia-cw-note" role="status">正在读取流水…</p> : null}
-        {ledger.error ? <div className="fia-cap-status" data-error="true" role="alert"><span>流水读取失败：{ledger.error}</span><Button onClick={() => void refreshLedger()}>重试</Button></div> : null}
+        {ledger.error ? <div className="fia-cap-status" data-error="true" role="alert"><span>流水读取失败：{ledger.error}{ledger.data ? ' · 显示上次快照' : ''}</span><Button onClick={() => void refreshLedger()}>重试</Button></div> : null}
         {ledger.data ? <>
-          <p className="fia-cap-caption">{ledger.title ?? ''} · {ledger.data.count ?? 0} 笔{(ledger.data.count ?? 0) >= (ledger.data.limit ?? 100) ? ` · 仅显示最近 ${ledger.data.limit} 笔，缩小日期范围可查更早` : ''}</p>
-          {!ledger.data.events?.length ? <EmptyState title="没有符合条件的流水" description="调整账户、类型或日期后重新查询。" /> : <Table label="交易流水"><table className="fia-table fia-cw-table fia-cw-table--wide"><thead><tr>{['日期', '类型', '账户', '标的', '数量', '价格', '金额', '费用/税费', '备注'].map(title => <th key={title} scope="col" data-numeric={['数量', '价格', '金额', '费用/税费'].includes(title) ? 'true' : undefined}>{title}</th>)}</tr></thead><tbody>
+          <div className="fia-cap-toolbar"><p className="fia-cap-caption">{ledger.title} · 共 {ledger.data.total ?? ledger.data.count ?? 0} 笔{ledger.data.events?.length ? ` · ${ledgerOffset + 1}—${ledgerOffset + ledger.data.events.length}` : ''}{ledger.pending ? ' · 更新中…' : ''}</p>
+            <div className="fia-cap-action-row"><Button disabled={ledger.pending || ledgerOffset === 0} onClick={() => setLedgerOffset(value => Math.max(0, value - (ledger.data?.limit ?? 100)))}>上一页</Button><Button disabled={ledger.pending || ledger.data.nextOffset == null} onClick={() => { if (ledger.data?.nextOffset != null) setLedgerOffset(ledger.data.nextOffset) }}>下一页</Button></div>
+          </div>
+          {!ledger.data.events?.length ? <EmptyState title="没有符合条件的流水" description="调整账户、类型或日期后重新查询。" /> : <Table label="交易流水"><table className="fia-table fia-cw-table fia-cw-table--wide"><caption>最新在前 · 金额为各笔原币</caption><thead><tr>{['日期', '类型', '账户', '标的', '币种', '数量', '价格', '金额', '费用/税费', '备注'].map(title => <th key={title} scope="col" data-numeric={['数量', '价格', '金额', '费用/税费'].includes(title) ? 'true' : undefined}>{title}</th>)}</tr></thead><tbody>
             {ledger.data.events.map(event => <tr key={event.eventId}>
-              <td>{event.occurredAt}</td><td>{CAPITAL_TRANSACTION_TYPES[event.eventType as CapitalTransactionType] ?? event.eventType}{event.correctionOf ? ' · 更正' : ''}</td>
-              <td>{accounts.find(account => account.accountId === event.accountId)?.name ?? event.accountId}</td><td>{event.assetId || '—'}</td>
-              <td data-numeric="true">{event.quantity ? formatNumber(event.quantity, { maximumFractionDigits: 6 }) : '—'}</td>
-              <td data-numeric="true">{event.price ? formatMoney(event.price, { currency: event.currency, symbol: false }) : '—'}</td>
+              <td>{event.occurredAt}</td><td>{CAPITAL_EVENT_LABELS[event.eventType as keyof typeof CAPITAL_EVENT_LABELS] ?? event.eventType}{event.correctionOf ? ' · 更正' : ''}</td>
+              <td>{accounts.find(account => account.accountId === event.accountId)?.name ?? event.accountId}</td><td>{event.assetId || '—'}</td><td>{event.currency || '未知'}</td>
+              <td data-numeric="true">{['BUY', 'SELL', 'SPLIT', 'CORPORATE_ACTION'].includes(event.eventType) ? formatNumber(event.quantity, { maximumFractionDigits: 6 }) : '—'}</td>
+              <td data-numeric="true">{isTrade(event.eventType) ? formatMoney(event.price, { currency: event.currency, symbol: false }) : '—'}</td>
               <td data-numeric="true">{formatMoney(event.grossAmount, { currency: event.currency, symbol: false })}</td>
               <td data-numeric="true">{[event.fee, event.tax].filter(value => typeof value === 'number').length ? formatMoney((event.fee ?? 0) + (event.tax ?? 0), { currency: event.currency, symbol: false }) : '—'}</td>
               <td>{event.note || '—'}</td>

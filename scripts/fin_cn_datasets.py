@@ -74,14 +74,26 @@ def period_key(value):
     if not nums:
         return (0, 0, 0)
     year = int(nums[0]) if len(nums[0]) == 4 else 0
-    month = 0
+    month, day = 0, 0
     if len(nums) > 1:
         month = int(nums[1])
+        if len(nums) > 2:
+            day = int(nums[2])
     elif len(nums[0]) == 6:  # 202604
         year, month = int(nums[0][:4]), int(nums[0][4:])
     elif len(nums[0]) == 8:  # 20260430
-        year, month = int(nums[0][:4]), int(nums[0][4:6])
-    return (year, month, len(nums))
+        year, month, day = int(nums[0][:4]), int(nums[0][4:6]), int(nums[0][6:])
+    return (year, month, day)
+
+
+def daily_date(value):
+    """Strict daily date; invalid labels must not be silently sorted/accepted."""
+    text = str(value).strip()
+    if _re.fullmatch(r"\d{8}", text):
+        text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    if not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise ValueError(f"无效日线日期：{text}")
+    return _dt.date.fromisoformat(text)
 
 
 # ---------------------------------------------------------------- registry
@@ -246,6 +258,21 @@ def run_dataset(ds_id, params, limit):
     if missing:
         return {"ok": False, "dataset": ds_id, "error": f"缺少必填参数：{','.join(missing)}"}
 
+    source, source_url, unit = spec.get("source"), spec.get("url"), spec.get("unit")
+    warnings = []
+    index_fallback = False
+    # The index fallback takes NO date parameters. Validate its full history
+    # locally before sorting/limiting; primary responses must honour the range.
+    start, end = None, None
+    if ds_id == "CN_INDEX_DAILY":
+        try:
+            start = daily_date(merged["start_date"])
+            end = daily_date(merged["end_date"])
+            if start > end:
+                raise ValueError("start_date 晚于 end_date")
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "dataset": ds_id, "error": f"请求日期范围无效：{exc}"}
+
     try:
         if ds_id == "CN_A_SHARE_DAILY":
             df = _daily(merged["symbol"], str(merged["start_date"]), str(merged["end_date"]), str(merged.get("adjust", "")))
@@ -264,7 +291,16 @@ def run_dataset(ds_id, params, limit):
                     "end_date": str(merged["end_date"]).replace("-", ""),
                 })
             except Exception:
-                df = _call("index_zh_daily_sina", {"symbol": "sh" + str(merged["symbol"])})
+                symbol = str(merged["symbol"])
+                if not _re.fullmatch(r"(?:000|399)\d{3}", symbol):
+                    raise ValueError("主来源失败，无法可靠确定该指数的新浪市场前缀；拒绝猜测")
+                sina_symbol = ("sz" if symbol.startswith("399") else "sh") + symbol
+                df = _call("index_zh_daily_sina", {"symbol": sina_symbol})
+                index_fallback = True
+                source = "新浪财经-指数日线（AKShare 回落）"
+                source_url = f"https://finance.sina.com.cn/realstock/company/{sina_symbol}/nc.shtml"
+                unit = "点；成交量按新浪原始口径（单位未核准）"
+                warnings.append("东财主来源失败，回落新浪全历史；已在 limit 之前按请求日期范围过滤，成交量不可直接与东财口径混用")
         else:
             df = _call(fn_name, merged)
     except Exception as exc:  # noqa: BLE001 - report real error, do not fake data
@@ -275,11 +311,32 @@ def run_dataset(ds_id, params, limit):
     if df is None:
         return {"ok": False, "dataset": ds_id, "error": "接口返回空对象"}
     cols, rows = records(df)
+    if index_fallback:
+        names = {"date": "日期", "open": "开盘", "close": "收盘", "high": "最高", "low": "最低", "volume": "成交量"}
+        cols = [names.get(c, c) for c in cols]
+        rows = [{names.get(k, k): v for k, v in row.items()} for row in rows]
+    if ds_id == "CN_INDEX_DAILY" and rows:
+        try:
+            if "日期" not in cols:
+                raise ValueError("上游缺少日线日期字段，无法核验请求窗口")
+            dated = [(daily_date(row.get("日期")), row) for row in rows]
+            today_cn = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).date()
+            if any(day > today_cn for day, _ in dated):
+                raise ValueError("上游包含未来日期，拒绝作为已发生行情")
+            outside = [day for day, _ in dated if day < start or day > end]
+            if outside and not index_fallback:
+                raise ValueError(f"上游日期超出请求范围 {start}—{end}（如 {outside[0]}），拒绝窗口不匹配的成功响应")
+            in_window = [(day, row) for day, row in dated if start <= day <= end]
+            if not in_window:
+                raise ValueError(f"上游历史与请求范围 {start}—{end} 无交集")
+            rows = [{**row, "日期": day.isoformat()} for day, row in in_window]
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "dataset": ds_id, "provider": spec.get("provider"), "error": str(exc)}
     if not rows:
-        return {"ok": True, "dataset": ds_id, "provider": spec.get("provider"), "source": spec.get("source"),
-                "source_url": spec.get("url"), "fetched_at": now_iso(), "as_of": None,
-                "unit": spec.get("unit"), "fields": cols, "rows": [], "row_count": 0,
-                "truncated": False, "warnings": ["上游返回空表"]}
+        return {"ok": True, "dataset": ds_id, "provider": spec.get("provider"), "source": source,
+                "source_url": source_url, "fetched_at": now_iso(), "as_of": None,
+                "unit": unit, "period_field": spec.get("period_field"), "fields": cols, "rows": [], "row_count": 0,
+                "truncated": False, "warnings": warnings + ["上游返回空表"]}
 
     # Normalise chronological order ascending (some sources return newest-first),
     # so `as_of` and `limit` always refer to the most recent periods.
@@ -299,10 +356,10 @@ def run_dataset(ds_id, params, limit):
         truncated = True
     return {
         "ok": True, "dataset": ds_id, "provider": spec.get("provider"),
-        "source": spec.get("source"), "source_url": spec.get("url"),
-        "fetched_at": now_iso(), "as_of": as_of, "unit": spec.get("unit"),
+        "source": source, "source_url": source_url,
+        "fetched_at": now_iso(), "as_of": as_of, "unit": unit,
         "period_field": period_field, "fields": cols, "rows": rows,
-        "row_count": len(rows), "truncated": truncated, "warnings": [],
+        "row_count": len(rows), "truncated": truncated, "warnings": warnings,
         "revision_note": "本接口只返回最新一版；历史修订版本需另行存档比较",
     }
 

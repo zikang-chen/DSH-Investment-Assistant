@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { codeMatches, researchLine } from '../src/client/instrument-related.js'
-import { holdingMoves, MOVE_THRESHOLD } from '../src/client/today-brief.js'
+import { holdingMoves, holdingMoveSummary, holdingMovesText, MOVE_THRESHOLD } from '../src/client/today-brief.js'
 
 let checks = 0
 function check(name: string, run: () => void) { run(); checks++; console.log('PASS', name) }
@@ -49,6 +49,19 @@ check('持仓异动：缺行情不算 0，未达阈值不报，按幅度降序',
   assert.equal(holdingMoves([{ code: '600519' }], () => ({ changePct: Number.NaN })).length, 0, 'NaN 不是异动')
 })
 
+check('行情部分缺失不宣称全组合无异动，同码基金和股票分别统计', () => {
+  const holdings = [{ code: '000001', type: 'stock' }, { code: '000001', type: 'fund' }]
+  const partial = holdingMoveSummary(holdings, (_code, type) => type === 'stock' ? { changePct: 1 } : undefined)
+  assert.equal(partial.holdingCount, 2); assert.equal(partial.quotedHoldingCount, 1)
+  assert.match(holdingMovesText(partial.moves, partial.holdingCount, partial.quotedHoldingCount), /已核 1\/2.*1 项行情未知/)
+  const none = holdingMoveSummary(holdings, () => ({ changePct: NaN }))
+  assert.equal(holdingMovesText(none.moves, 2, none.quotedHoldingCount), '行情缺失，无法判断异动')
+  const known = holdingMoveSummary(holdings, () => ({ changePct: 0 }))
+  assert.match(holdingMovesText(known.moves, 2, known.quotedHoldingCount), /已核 2\/2/)
+  assert.doesNotMatch(holdingMovesText(known.moves, 2, known.quotedHoldingCount), /行情未知/)
+  assert.equal(holdingMovesText([], 0, 0), '还没有持仓')
+})
+
 check('聚合只读：两块都不调用写接口', () => {
   for (const file of ['src/client/instrument-related.tsx', 'src/client/today-brief.tsx']) {
     const source = readFileSync(file, 'utf8')
@@ -69,7 +82,7 @@ check('今日要点接入首页，且只有一个挂载点', () => {
   const page = readFileSync('src/client/index.tsx', 'utf8')
   const mounts = page.match(/h\(TodayBrief,/g) ?? []
   assert.equal(mounts.length, 1)
-  assert.match(page, /holdingMoves\(data\.holdings/)
+  assert.match(page, /holdingMoveSummary\(data\.holdings/)
   assert.match(page, /changePercent/) // 行情字段是 changePercent，不能读 changePct
 })
 
