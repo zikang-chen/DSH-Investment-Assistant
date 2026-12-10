@@ -51,37 +51,28 @@ export function parseMarketNews(value: unknown) {
 }
 export function MarketReadStatus(props: { pending: boolean; error?: string; hasData: boolean; retry: () => void }) {
   return <>{props.pending && <small role="status">{props.hasData ? '刷新中 · 上次结果' : '加载中…'}</small>}
-    {props.error && <div className="fia-scan-status" role="status"><small title={props.error}>{props.hasData ? '更新失败 · 上次结果' : '读取失败'}</small><button type="button" className="fia-scan-button" onClick={props.retry}>重试</button></div>}</>
+    {props.error && <div className="fia-scan-status" role="status"><small>{props.hasData ? '更新失败，显示上次结果' : '读取失败'}</small><button type="button" className="fia-scan-button" onClick={props.retry}>重试</button></div>}</>
 }
 function SectorSide({ get, revision, order }: { get: ScanGet; revision: number; order: 'asc' | 'desc' }) {
   const state = useMarketRead(get, `/market/sectors?order=${order}`, revision, parseSide)
   const title = order === 'desc' ? '领涨' : '领跌'
   const list = (rows: SectorBoardSide['rows'], start: number, end?: number) => <ul>{rows.slice(start, end).map(row => <li key={row.code}><span>{row.name}</span><span className="fia-scan-number" data-direction={order === 'desc' ? 'up' : 'down'}>{row.changePct > 0 ? '+' : ''}{row.changePct.toFixed(2)}%</span></li>)}</ul>
   return <div role="group" aria-label={title}><strong>{title}</strong><MarketReadStatus {...state} hasData={!!state.data} />
-    {state.data?.rows.length ? <>{list(state.data.rows, 0, 4)}{state.data.rows.length > 4 && <details><summary>展开其余 {state.data.rows.length - 4} 项</summary>{list(state.data.rows, 4)}</details>}</>
-      : state.data && <small>返回样本无{order === 'desc' ? '上涨' : '下跌'}项</small>}
-    {state.data?.excluded ? <small>另有 {state.data.excluded} 项不可判读</small> : null}
-    {state.data && <small>{state.data.source === 'em_industry_board' ? '东财' : state.data.source ?? '来源未知'} · 行情时点未提供</small>}
+    {state.data?.rows.length ? <>{list(state.data.rows, 0, 3)}{state.data.rows.length > 3 && <details><summary>更多</summary>{list(state.data.rows, 3)}</details>}</>
+      : state.data && <small>样本内无{order === 'desc' ? '上涨' : '下跌'}项</small>}
+    {state.data?.excluded ? <small>部分数据缺失</small> : null}
   </div>
 }
-export function MarketScanBrief({ get, revision, onNews }: { get: ScanGet; revision: number; onNews: () => void }) {
-  const news = useMarketRead(get, '/news', revision, parseMarketNews)
-  return <div className="fia-scan-lanes">
-    <section className="fia-scan-card" aria-label="A股板块"><h3>A 股板块</h3><div className="fia-scan-sides"><SectorSide get={get} revision={revision} order="desc" /><SectorSide get={get} revision={revision} order="asc" /></div></section>
-    <section className="fia-scan-card" aria-label="市场快讯"><header><h3>市场快讯</h3><button type="button" className="fia-scan-button" onClick={onNews}>更多快讯</button></header>
-      <MarketReadStatus {...news} hasData={!!news.data} />
-      {news.data?.length ? <ul>{news.data.map((item, n) => <li key={`${item.title}:${n}`}><div>{item.url ? <a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a> : item.title}<small>{item.time} · 东财</small></div></li>)}</ul> : news.data && <small>暂无可显示的快讯</small>}
-    </section>
-  </div>
+export function MarketSectorBoard({ get, revision }: { get: ScanGet; revision: number }) {
+  return <section className="fia-scan-card" aria-label="A股板块"><h3>A 股板块</h3><div className="fia-scan-sides"><SectorSide get={get} revision={revision} order="desc" /><SectorSide get={get} revision={revision} order="asc" /></div></section>
 }
 export const marketScanCss = `
 .fia-scan{container-type:inline-size;min-width:0;display:grid;gap:var(--fia-space-3)}
 .fia-scan-header,.fia-scan-card header,.fia-scan-status{display:flex;align-items:center;justify-content:space-between;gap:var(--fia-space-2);flex-wrap:wrap}
 .fia-scan h2,.fia-scan h3{margin:0;color:var(--fia-text)}
 .fia-scan h2{font-size:var(--fia-font-base)}.fia-scan h3{font-size:var(--fia-font-sm)}
-.fia-scan-lanes,.fia-scan-sides{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--fia-space-2)}
-@container (min-width:360px){.fia-scan-sides{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@container (min-width:660px){.fia-scan-lanes{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.fia-scan-sides{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--fia-space-3);margin-top:var(--fia-space-2)}
+@container (min-width:300px){.fia-scan-sides{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .fia-scan-card{min-width:0;padding:var(--fia-space-3);background:var(--fia-surface);border:1px solid var(--fia-border);border-radius:var(--fia-radius-md);font-size:var(--fia-font-sm);overflow-wrap:anywhere}
 .fia-scan-card strong{font-size:var(--fia-font-xs)}
 .fia-scan-card ul{padding:0;margin:var(--fia-space-1) 0 0;list-style:none}

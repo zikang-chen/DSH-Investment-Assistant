@@ -1,4 +1,4 @@
-import { MarketScanBrief, MarketReadStatus, marketScanCss, sourceClock, useMarketRead } from './market-scan.js'
+import { MarketSectorBoard, MarketReadStatus, marketScanCss, sourceClock, useMarketRead } from './market-scan.js'
 import type { GlobalIndicesReport } from '../data/global-indices.js'
 import { PersonalHome } from './personal-home.js'
 import { FinanceTheme, ThemeControls, formatNumber, formatPercent } from './design-system/index.js'
@@ -363,18 +363,7 @@ function Skeleton(props: { w?: number | string; h?: number; radius?: number }) {
 }
 
 /** 相对时间：面板顶部显示"x 秒前"，比绝对时钟更能说明新鲜度。 */
-function useAgo(at?: string, intervalMs = 10_000): string {
-  const [, tick] = useState(0)
-  useEffect(() => {
-    const t = window.setInterval(() => tick((n) => n + 1), intervalMs)
-    return () => window.clearInterval(t)
-  }, [intervalMs])
-  if (!at) return '—'
-  const sec = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 1000))
-  if (sec < 60) return `${sec} 秒前`
-  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`
-  return `${Math.floor(sec / 3600)} 小时前`
-}
+
 
 /** 跌涨幅药丸：带底色的涨跌块，比裸数字更好扫。 */
 function PctPill(props: { pct?: number; compact?: boolean; block?: boolean }) {
@@ -1038,9 +1027,7 @@ const AGENT_TOOL_LABEL: Record<string, string> = {
   follow_fetch: '拉取最新披露', follow_diff: '两期持仓对比', follow_vs_holdings: '与我的持仓对比',
   follow_replicate: '纸面复刻', follow_note: '写追踪简报',
 }
-function agentToolLabel(name: string): string {
-  return AGENT_TOOL_LABEL[name] ?? name
-}
+
 
 /** 面板页内锚点：切视图后滚动到区块（立即 + 120ms 兜底，覆盖视图刚挂载的场景）。 */
 function emitPanelAnchor(tab: string, anchor: string): void {
@@ -1154,15 +1141,24 @@ function SegToggle(props: { value: AssetType; onChange: (v: AssetType) => void }
   return h('div', { style: { display: 'flex', gap: 4 } }, opt('stock', '股'), opt('fund', '基'))
 }
 
-function SearchAdd(props: { onAdd: (code: string, type: AssetType) => void }) {
-  const [selected, setSelected] = useState<SecurityIdentity | undefined>()
+function SearchAdd({ onAdd }: { onAdd: (code: string, type: AssetType) => Promise<HoldingPreviewReply> }) {
+  const [selected, setSelected] = useState<SecurityIdentity>()
   const [feedback, setFeedback] = useState('')
-  return h('section', { className: 'fia-research-section' },
-    h(SecuritySearch, { get: apiGet, label: '按名称或代码查找证券', onSelect: (item: SecurityIdentity) => { setSelected(item); setFeedback('') }, onQueryChange: () => { setSelected(undefined); setFeedback('') } }),
-    selected ? h('div', { className: 'fia-security-actions', style: { marginTop: 10 } },
-      h(SecurityLink, { item: selected }),
-      h('button', { type: 'button', style: S.btn, onClick: () => { props.onAdd(selected.code, selected.type); setFeedback('已请求添加自选，请核对自选列表。') } }, '加入自选')) : null,
-    feedback ? h('p', { role: 'status', style: S.muted }, feedback) : null)
+  const [busy, setBusy] = useState(false)
+  const add = async () => {
+    if (!selected || busy) return
+    setBusy(true); setFeedback('')
+    try {
+      const result = await onAdd(selected.code, selected.type)
+      if (result.ok && !result.confirmationRequired) { setSelected(undefined); setFeedback('已加入自选') }
+      else setFeedback('未能加入自选，请重试')
+    } catch { setFeedback('未能加入自选，请重试') }
+    finally { setBusy(false) }
+  }
+  return h('div', null,
+    h(SecuritySearch, { get: apiGet, compact: true, label: '添加股票或基金', placeholder: '输入名称或代码', onSelect: (item: SecurityIdentity) => { setSelected(item); setFeedback('') }, onQueryChange: () => { setSelected(undefined); setFeedback('') } }),
+    selected ? h('button', { type: 'button', style: S.btn, disabled: busy, onClick: () => void add() }, busy ? '添加中…' : '加入自选') : null,
+    feedback ? h('small', { role: 'status', style: S.muted }, feedback) : null)
 }
 
 // ---- 行情 tab ----
@@ -1200,12 +1196,9 @@ function GlobalIndicesPanel({ revision }: { revision: number }) {
       h('div', { style: { ...S.title, marginBottom: 0 } }, '全球行情'),
       h(MarketReadStatus, { ...state, hasData: rows.length > 0 })),
     h('div', { style: { padding: 9, display: 'flex', flexDirection: 'column', gap: 8 } },
-      h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } },
-        GLOBAL_REGIONS.map(item => h('button', {
-          key: item.id, type: 'button', onClick: () => { if (region !== item.id) { indexSeq.current++; setOpenIndex(''); setIndexBars(undefined); setRegion(item.id) } },
-          'aria-pressed': region === item.id,
-          style: { ...S.btn, padding: '3px 10px', borderRadius: 999, border: `1px solid ${region === item.id ? BRAND : R.line}`, background: region === item.id ? BRAND_SOFT : S.btn.background, color: region === item.id ? BRAND : S.btn.color, fontWeight: region === item.id ? 600 : 400 },
-        }, item.label))),
+      h('select', { style: { ...S.input, alignSelf: 'flex-start' }, 'aria-label': '市场范围', value: region,
+        onChange: (e: { target: { value: string } }) => { indexSeq.current++; setOpenIndex(''); setIndexBars(undefined); setRegion(e.target.value) } },
+        GLOBAL_REGIONS.map(item => h('option', { key: item.id, value: item.id }, item.label))),
       state.pending && rows.length === 0
         ? h(Skeleton, { w: '100%', h: 58 })
         : rows.length === 0
@@ -1218,16 +1211,16 @@ function GlobalIndicesPanel({ revision }: { revision: number }) {
                 const active = openIndex === row.secid
                 return h('button', {
                   key: row.secid, type: 'button', onClick: () => void toggleIndex(row), 'aria-expanded': active,
-                  title: '点击查看该指数日K',
+                  title: row.asOf ? `${row.name} · ${sourceClock(row.asOf)}` : row.name,
                   style: { ...S.card, gap: 3, padding: '8px 10px', minWidth: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit', color: V('--fia-text', '#111'), border: `1px solid ${active ? BRAND : R.line}` },
                 },
                   h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline', minWidth: 0 } },
                     h('span', { style: { fontWeight: 600, fontSize: 11.5, flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, title: row.name }, row.name),
                     pct === undefined ? null : h('span', { style: { color, fontWeight: 600, fontSize: 11.5, fontVariantNumeric: 'tabular-nums', flex: '0 0 auto' } }, `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`)),
-                  h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 } },
-                    h('span', { style: { fontSize: 15, fontWeight: 700, fontVariantNumeric: 'tabular-nums' } }, !row.error && Number.isFinite(row.price) ? `${formatNumber(row.price!, { decimals: isYield ? 3 : 2 })}${isYield ? '%' : ''}` : '—'),
-                    !row.error && !isYield && Number.isFinite(row.change) ? h('span', { style: { ...S.muted, fontSize: 10.5, fontVariantNumeric: 'tabular-nums' } }, `${row.change! >= 0 ? '+' : ''}${formatNumber(row.change, { decimals: 2 })}`) : null),
-                  h('span', { style: { ...S.muted, fontSize: 10 } }, row.error ? '报价不可用 · 仍可查看走势' : `${sourceClock(row.asOf)} · ${row.source === 'eastmoney-push2' ? '东财' : row.source || '来源未知'}${row.meta?.quoteStatus === 'latest-close' ? ' · 最近收盘' : row.meta?.quoteStatus === 'outdated' ? ' · 非最新' : ''}`))
+                   h('span', { className: 'fia-scan-number', style: { fontSize: 15, fontWeight: 650 } }, !row.error && Number.isFinite(row.price) ? `${formatNumber(row.price!, { decimals: isYield ? 3 : 2 })}${isYield ? '%' : ''}` : '—'),
+                   row.error || !Number.isFinite(row.price) || !row.asOf || row.meta?.quoteStatus === 'outdated' || row.meta?.quoteStatus === 'latest-close'
+                     ? h('small', { style: S.muted }, row.error || !Number.isFinite(row.price) ? '暂无报价' : !row.asOf ? '时间未知' : row.meta?.quoteStatus === 'outdated' ? '非最新' : '最近收盘')
+                     : null)
               })),
       openRow ? h('div', { style: { borderTop: `1px solid ${R.line}`, paddingTop: 8 } },
         h('div', { style: { ...S.title, marginBottom: 6 } }, `${openRow.name} · 日K${indexBars?.bars?.length ? ` · ${indexBars.bars.length} 根（${String(indexBars.bars[0]!.date).slice(0, 10)} → ${String(indexBars.bars[indexBars.bars.length - 1]!.date).slice(0, 10)}）` : ''}${indexBars?.secid === openRow.secid && indexBars.source === 'tencent-kline' ? ' · 腾讯兜底' : ''}`),
@@ -1240,90 +1233,52 @@ function GlobalIndicesPanel({ revision }: { revision: number }) {
       state.data?.failed ? h('small', { style: S.muted }, `${state.data.failed} 项报价不可用`) : null))
 }
 
+type QuotesPane = 'market' | 'watch' | 'chart'
+
 function QuotesView(props: {
   data: LiveData
   quoteBy: Map<string, LiveQuote>
   loading: boolean
-  mutate: (a: string, p: Record<string, unknown>) => void
+  mutate: (a: string, p: Record<string, unknown>, inline?: boolean) => Promise<HoldingPreviewReply>
   onOpen: (item: AnalysisItem) => void
-  onNews: () => void
-  onRefresh?: () => void
-  /** 点击个股行 → 下方K线工作区加载该标的（行情与K线已合并）。 */
-  onSelectKline?: (code: string, type?: AssetType) => void
-  /** K线工作区目标（面板导航/「在行情页看K线」共用；at 变化重新加载）。 */
+  onRefresh: () => void
+  onSelectKline: (code: string, type?: AssetType) => void
+  view: QuotesPane
+  onChangeView: (view: QuotesPane) => void
+  liveUnavailable: boolean
+  hasPriorQuotes: boolean
   klineTarget?: ChartTarget
-  /** 面板级回调：把当前标的同步到上下文条。 */
-  onFocusChart?: (code: string, kind: string) => void
+  onFocusChart: (code: string, kind: string) => void
 }) {
-  const { data, quoteBy, loading, mutate } = props
-  const [wCode, setWCode] = useState('')
-  const [wType, setWType] = useState<AssetType>('stock')
+  const { data, quoteBy, loading, mutate, klineTarget } = props
+  const view = props.view
   const [scanRevision, setScanRevision] = useState(0)
-  const chartRef = useRef<HTMLDivElement | null>(null)
-  const pickKline = (code: string, type?: AssetType) => {
-    props.onSelectKline?.(code, type)
-  }
-  // External navigation mounts this page above the chart. Scroll after commit,
-  // including when a different security is requested while the page is open.
-  useEffect(() => {
-    if (!props.klineTarget) return
-    const frame = requestAnimationFrame(() => chartRef.current?.scrollIntoView({
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start',
-    }))
-    return () => cancelAnimationFrame(frame)
-  }, [props.klineTarget?.at])
-  // 窄面板：添加区换行排布（输入框/类型/按钮一行，搜索框独占一行），否则会横向溢出。
-  const tight = usePanelWidth() < TIGHT_W
-  const watchQuotes: LiveQuote[] = data.watchlist.map((w) => quoteBy.get(keyOf(w.code, w.type)) ?? { code: w.code, type: w.type, name: w.name })
-  const perf = data.perf
-  function addWatch() {
-    const c = wCode.trim(); if (!c) return
-    mutate('addWatch', { code: c, type: wType }); setWCode('')
-  }
-  const group = (title: string, extra: ReactNode, children: ReactNode, footer?: ReactNode) => h('div', { style: S.group },
-    h('div', { style: S.groupHead },
-      h('div', { style: { ...S.title, marginBottom: 0 } }, title),
-      h('span', { style: { ...S.muted, marginLeft: 'auto', fontSize: 11 } }, extra)),
-    h('div', { style: { padding: 9, display: 'flex', flexDirection: 'column', gap: 6 } },
-      children,
-      footer ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 2, flexWrap: 'wrap' } }, footer) : null))
-
-  return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-    h(SearchAdd, { onAdd: (code, type) => mutate('addWatch', { code, type }) }),
-    h('section', { className: 'fia-scan', 'data-panel-anchor': 'market-scan' },
-      h('style', null, marketScanCss),
-      h('div', { className: 'fia-scan-header' }, h('h2', null, '市场速览'), h('div', { className: 'fia-scan-header' },
-        h('button', { type: 'button', className: 'fia-scan-button', onClick: () => setScanRevision(x => x + 1) }, '刷新速览'),
-        h('button', { type: 'button', className: 'fia-scan-button', onClick: () => { chartRef.current?.focus({ preventScroll: true }); chartRef.current?.scrollIntoView({ block: 'start' }) } }, '跳到 K 线'))),
-      h(GlobalIndicesPanel, { revision: scanRevision }),
-      h(MarketScanBrief, { get: apiGet, revision: scanRevision, onNews: props.onNews })),
-    group('自选 · 行情走势', h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } }, `${watchQuotes.length} 只`,
-      h('button', { type: 'button', style: { ...S.btn, padding: '2px 8px' }, disabled: loading, onClick: props.onRefresh }, '刷新自选')),
-      watchQuotes.length === 0
-        ? h(EmptyState, {
-          icon: h(IconChart, { size: 20 }),
-          text: '还没有自选。在下方输入代码（如 600519 / 00700 / AAPL / 110022）添加，或搜索名称。',
-        })
-        : watchQuotes.map((q) => h(QuoteRow, {
-          key: `w-${q.type}-${q.code}`,
-          q,
-          loading,
-          onClick: () => pickKline(q.code, q.type),
-          onAnalyze: () => props.onOpen({ code: q.code, type: q.type ?? 'stock', name: q.name }),
-          onRemove: () => mutate('removeWatch', { code: q.code, type: q.type }),
-        })),
-      [
-        h('input', { style: { ...S.input, flex: 1 }, placeholder: '代码，如 600519 / 00700 / AAPL / 110022', value: wCode, onChange: (e: any) => setWCode(e.target.value), onKeyDown: onEnterCommit(addWatch) }),
-        h(SegToggle, { value: wType, onChange: setWType }),
-        h('button', { style: S.btnPrimary, onClick: addWatch }, '添加'),
-
-      ]),
-    h('div', { ref: chartRef, tabIndex: -1, 'aria-label': 'K 线工作区' }, props.klineTarget?.secid && isGlobalSecurity({ ...props.klineTarget, type: props.klineTarget.kind === 'fund' ? 'fund' : 'stock' })
-      ? h(GlobalSecurityChart, { key: props.klineTarget.secid, target: props.klineTarget, get: apiGet })
-      : h(KlineView, { data, requested: props.klineTarget, onFocus: props.onFocusChart })),
-    h('div', { style: { ...S.muted, fontSize: 11, display: 'flex', gap: 8, flexWrap: 'wrap', padding: '0 2px' } },
-      h('span', null, '数据优先 WeStock（本地 CLI，批量取）；不通时自动回落东财/腾讯。'),
-      perf ? h('span', null, `本次缓存命中 ${perf.cacheHits}/${perf.calls + perf.cacheHits} · 平均 ${perf.avgLatencyMs}ms${perf.coalesced ? ` · 合并请求 ${perf.coalesced}` : ''}`) : null))
+  const [addOpen, setAddOpen] = useState(false)
+  const watchQuotes: LiveQuote[] = data.watchlist.map(w => quoteBy.get(keyOf(w.code, w.type)) ?? { code: w.code, type: w.type, name: w.name })
+  const tabs = [{ id: 'market', label: '市场' }, { id: 'watch', label: '自选' }, { id: 'chart', label: 'K 线' }] as const
+  return h('section', { className: 'fia-scan', 'data-panel-anchor': 'market-scan', 'aria-label': '行情' },
+    h('style', null, marketScanCss),
+    h('div', { className: 'fia-scan-header' },
+      h('div', { className: 'fia-segmented', role: 'group', 'aria-label': '行情视图' }, tabs.map(item => h('button', {
+        key: item.id, type: 'button', 'aria-pressed': view === item.id, onClick: () => props.onChangeView(item.id),
+      }, item.label))),
+      view !== 'chart' ? h('button', { type: 'button', className: 'fia-scan-button', disabled: view === 'watch' && loading,
+        'aria-label': view === 'market' ? '刷新市场' : '刷新自选', onClick: view === 'market' ? () => setScanRevision(x => x + 1) : props.onRefresh,
+      }, '刷新') : null),
+    view === 'market' ? h(GlobalIndicesPanel, { revision: scanRevision }) : null,
+    view === 'market' ? h(MarketSectorBoard, { get: apiGet, revision: scanRevision }) : null,
+    view === 'watch' ? h('section', { className: 'fia-scan-card', 'aria-label': '自选列表' },
+      h('header', null, h('h3', null, '自选'), h('button', { type: 'button', className: 'fia-scan-button', 'aria-expanded': addOpen, onClick: () => setAddOpen(!addOpen) }, addOpen ? '收起添加' : '添加自选')),
+      props.liveUnavailable ? h('small', { role: 'status', style: S.muted }, props.hasPriorQuotes ? '行情更新失败，显示上次结果' : '行情读取失败') : null,
+      addOpen ? h(SearchAdd, { onAdd: (code, type) => mutate('addWatch', { code, type }, true) }) : null,
+      watchQuotes.length ? watchQuotes.map(q => h(QuoteRow, { key: `w-${q.type}-${q.code}`, q, loading,
+        onClick: () => props.onSelectKline(q.code, q.type),
+        onAnalyze: () => props.onOpen({ code: q.code, type: q.type ?? 'stock', name: q.name }),
+        onRemove: () => mutate('removeWatch', { code: q.code, type: q.type }),
+      })) : h('p', { style: S.muted }, '还没有自选')) : null,
+    view === 'chart' ? h('section', { 'aria-label': 'K 线工作区' }, klineTarget?.secid && isGlobalSecurity({ ...klineTarget, type: klineTarget.kind === 'fund' ? 'fund' : 'stock' })
+      ? h(GlobalSecurityChart, { key: klineTarget.secid, target: klineTarget, get: apiGet })
+      : h(KlineView, { data, requested: klineTarget, onFocus: props.onFocusChart })) : null)
 }
 
 // ---- 持仓 tab ----
@@ -2176,7 +2131,7 @@ interface RegistryStats {
   backgroundRefreshes?: number
 }
 
-function HealthView(props: { health: LiveData['health'] }) {
+function HealthView(props: { health: LiveData['health']; onSettings: () => void }) {
   const healthBy = new Map(props.health.map((x) => [x.capability, x]))
   const [stats, setStats] = useState<RegistryStats>()
   const [westock, setWestock] = useState<{ configured?: boolean; available?: boolean; version?: string }>()
@@ -2193,8 +2148,12 @@ function HealthView(props: { health: LiveData['health'] }) {
   const hitRate = stats && stats.calls + stats.cacheHits
     ? Math.round((stats.cacheHits / (stats.calls + stats.cacheHits)) * 100)
     : undefined
+  const failures = props.health.filter(row => !row.ok)
   return h('div', { style: S.section },
-    h('div', { style: S.title }, '可用接口'),
+    h('div', { style: S.title }, '接口状态'),
+    h('div', { style: S.muted }, failures.length ? `${failures.length} 项近期调用异常` : props.health.length ? '已记录的调用未见异常' : '暂无调用记录'),
+    h('button', { type: 'button', className: 'fia-text-link', onClick: props.onSettings }, '配置数据源'),
+    h('details', { className: 'fia-source-details' }, h('summary', null, '技术详情'),
     // 性能可观测：缓存命中 / 平均耗时 / 各源成败与耗时 / 熔断中的源
     h('div', { style: { ...S.card, gap: 6 } },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
@@ -2202,7 +2161,7 @@ function HealthView(props: { health: LiveData['health'] }) {
         h('span', { style: { ...S.muted, marginLeft: 'auto', fontSize: 11 } },
           westock?.available
             ? `WeStock ${(westock.version ?? '').match(/\d+\.\d+\.\d+/)?.[0] ?? ''} · 优先`
-            : 'WeStock 不可用 · 走 HTTP 回落'),
+            : westock ? 'WeStock 不可用' : 'WeStock 状态未知'),
         h('button', { style: { ...S.btn, padding: '2px 8px' }, disabled: busy, onClick: () => void loadStats() }, busy ? '…' : '刷新')),
       stats ? h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 11 } },
         h('span', { style: S.muted }, `上游调用 ${stats.calls}`),
@@ -2226,14 +2185,13 @@ function HealthView(props: { health: LiveData['health'] }) {
       h('div', { style: { ...S.muted, fontWeight: 600, marginTop: 4 } }, grp.group),
       grp.items.map((it) => {
         const hs = healthBy.get(it.cap)
-        const ok = hs ? hs.ok : true
+        const status = !hs ? '未检测' : hs.ok ? '可用' : '异常'
         return h('div', { key: it.cap, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0' } },
-          h('span', { style: { width: 8, height: 8, borderRadius: 999, background: ok ? SUCCESS : DANGER, flex: '0 0 auto' } }),
+          h('span', { style: { width: 8, height: 8, borderRadius: 999, background: !hs ? R.line : hs.ok ? SUCCESS : DANGER, flex: '0 0 auto' } }),
           h('span', { style: { flex: 1 } }, it.label, ' ', h('code', { style: { ...S.muted, fontSize: 11 } }, it.tool)),
-          h('span', { style: S.muted }, it.source))
+          h('span', { style: S.muted }, status, ' · ', it.source))
       })),
-    ),
-    h(McpSourcesView, null))
+    )))
 }
 
 /** 生成超过这个时间就停止轮询并给出可操作提示，避免永远转圈。 */
@@ -4026,7 +3984,9 @@ function PanelBody(props: {
   // 跨页聚焦：从「投资判断」的证据跳到政策页时，记录要聚焦的政策 id。
   const [policyFocus, setPolicyFocus] = useState('')
   const [adviceSelection, setAdviceSelection] = useState('')
-  const [klineTarget, setKlineTarget] = useState<ChartTarget | undefined>()
+  const [quotesPane, setQuotesPane] = useState<QuotesPane>('market')
+  const [klineTarget, setKlineTargetState] = useState<ChartTarget | undefined>()
+  const setKlineTarget = useCallback((target: ChartTarget) => { setKlineTargetState(target); setQuotesPane('chart') }, [])
   const [securityReturnTab, setSecurityReturnTab] = useState('quotes')
   const [chartFromDossier, setChartFromDossier] = useState(false)
   const [chartOrigin, setChartOrigin] = useState<SecurityIdentity | undefined>()
@@ -4069,23 +4029,16 @@ function PanelBody(props: {
     const t = window.setTimeout(() => setAgentSaved(undefined), 15_000)
     return () => window.clearTimeout(t)
   }, [agentSaved])
-  // Agent 活动指示：tools/execute 推送 → 顶部胶囊「Agent · 正在做什么」。
-  const [agentAct, setAgentAct] = useState<{ tool: string; phase: string } | undefined>()
-  useEffect(() => {
-    if (!agentAct) return
-    const t = window.setTimeout(() => setAgentAct(undefined), agentAct.phase === 'done' ? 1_500 : 5_000)
-    return () => window.clearTimeout(t)
-  }, [agentAct])
   // 面板 → Agent：焦点上报（用户当前所看），panel_state 工具读取。
   useEffect(() => {
-    const focusCode = (tab === 'quotes' || tab === 'kline') && klineTarget ? klineTarget.code
+    const focusCode = (tab === 'quotes' || tab === 'kline') && quotesPane === 'chart' && klineTarget ? klineTarget.code
       : tab === 'dossier' ? (dossierTarget?.code ?? klineTarget?.code)
         : undefined
-    const type = (tab === 'quotes' || tab === 'kline') && klineTarget ? (klineTarget.kind === 'fund' ? 'fund' : 'stock')
+    const type = (tab === 'quotes' || tab === 'kline') && quotesPane === 'chart' && klineTarget ? (klineTarget.kind === 'fund' ? 'fund' : 'stock')
       : tab === 'dossier' && dossierTarget ? dossierTarget.type ?? 'stock'
         : undefined
     reportPanelFocus({ tab, ...(focusCode ? { code: focusCode, type } : {}) })
-  }, [tab, klineTarget, dossierTarget])
+  }, [tab, quotesPane, klineTarget, dossierTarget])
 
   // ---- 观点触发式提醒：铃铛 + 下拉列表 ----
   const [reminders, setReminders] = useState<ReminderItem[]>([])
@@ -4108,11 +4061,7 @@ function PanelBody(props: {
       void loadLive()
       return
     }
-    if (e.kind === 'agent') {
-      const a = e as BusMsg & { phase?: string; tool?: string }
-      if (a.tool) setAgentAct({ tool: a.tool, phase: a.phase === 'done' ? 'done' : 'start' })
-      return
-    }
+
     // 成长回执在首页由 PersonalHome 就地提示；用户在其他 tab 时由全局回执承接。
     if (e.kind === 'growth' && tab !== 'home') {
       const action = String((e as BusMsg & { action?: string }).action ?? '')
@@ -4155,6 +4104,7 @@ function PanelBody(props: {
       ? (cmd.anchor === 'growth' ? 'wealth' : 'journal')
       : cmd.tab === 'kline' || cmd.tab === 'market' ? 'quotes' : cmd.tab
     if (!selectTab(destination)) return // cancelled navigation must have zero target/analysis side effects
+    if (destination === 'quotes' && !cmd.code) setQuotesPane(cmd.tab === 'kline' ? 'chart' : 'market')
     if ((cmd.tab === 'kline' || cmd.tab === 'market' || cmd.tab === 'quotes') && cmd.code) {
       const target = chartTargetFor({ code: cmd.code, type: cmd.type === 'fund' ? 'fund' : 'stock' }, Date.now())
       if (cmd.kind && ['a', 'hk', 'us', 'fund'].includes(cmd.kind)) target.kind = cmd.kind as ChartTarget['kind']
@@ -4172,13 +4122,11 @@ function PanelBody(props: {
     if (cmd.anchor) emitPanelAnchor(destination, cmd.anchor)
   })
 
-  // Stable identity for child effects: otherwise every parent render (e.g. the 10s
-  // "ago" clock) changes the function and retriggers dossier/history reads.
+  // Stable identity for dossier history reads.
   const historyKindOf = useCallback((item: { code: string; type: 'stock' | 'fund' }) => inferKlineKind(item.code, item.type), [])
   const quoteBy = new Map<string, LiveQuote>()
   for (const q of data.quotes) quoteBy.set(keyOf(q.code, q.type ?? 'stock'), q)
   rememberNames([...data.watchlist, ...data.holdings, ...data.quotes])
-  const agoText = useAgo(data.at)
   const focusQuote = focus
     ? (() => {
         const quote = quoteBy.get(keyOf(focus.code, focus.kind === 'fund' ? 'fund' : 'stock'))
@@ -4225,22 +4173,7 @@ function PanelBody(props: {
     h('div', { className: 'fia-brandbar' },
       h('span', { style: { color: 'var(--fia-gold)', display: 'inline-flex' }, 'aria-hidden': true }, h(IconChart, { size: 20 })),
       h('div', { style: { flex: 1, minWidth: 0 } },
-        h('div', { className: 'fia-brand-name' }, '投资助手'),
-        // 注意：useAgo 必须在组件顶层无条件调用，写进 `data.at ? ... : ...`
-        // 会让钩子数随数据变化，直接触发 React #310 崩溃。
-        h('div', { className: 'fia-brand-subtitle', title: loading ? '行情读取中' : (data.at ? `行情更新于 ${agoText}` : '行情未更新') }, 'DSH INVESTMENT ASSISTANT')),
-      // Agent 活动指示（Agent → 面板）：工具开始即亮，结束或超时后收起。
-      agentAct ? h('div', {
-        style: {
-          display: 'flex', alignItems: 'center', gap: 6, padding: '3px 9px', borderRadius: 999,
-          fontSize: 11, whiteSpace: 'nowrap', maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis',
-          background: BRAND_SOFT, color: BRAND, border: '1px solid var(--fia-border)',
-        },
-        title: `Agent 正在调用 ${agentAct.tool}`,
-      },
-        h('span', { style: { width: 6, height: 6, borderRadius: '50%', background: agentAct.phase === 'done' ? '#22a06b' : BRAND, flexShrink: 0 } }),
-        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } },
-          agentAct.phase === 'done' ? `Agent 完成 · ${agentToolLabel(agentAct.tool)}` : `Agent · ${agentToolLabel(agentAct.tool)}…`)) : null,
+        h('div', { className: 'fia-brand-name' }, '投资助手')),
       h('div', { className: 'fia-header-actions' },
       h('details', { className: 'fia-appearance' },
         h('summary', { 'aria-label': '外观与市场配色' }, '外观'),
@@ -4250,7 +4183,7 @@ function PanelBody(props: {
         onClick: () => { setBellOpen(!bellOpen); void loadReminders() },
         title: unread ? `${unread} 条未读提醒` : '查看提醒（行情异动 / 观点复核）',
       }, h(IconBell, { size: 15, dot: unread > 0 })),
-      h('button', { className: 'fia-header-action', onClick: () => { void loadState(); void loadLive() }, disabled: loading, title: '刷新行情与持仓' }, loading ? '…' : '刷新'),
+      tab === 'home' || tab === 'holdings' ? h('button', { className: 'fia-header-action', onClick: () => { void loadState().then(loadLive) }, disabled: loading, title: '刷新行情与持仓' }, loading ? '…' : '刷新') : null,
       h('button', { className: 'fia-header-action fia-expand-action', title: panelWidth > 900 ? '恢复紧凑侧栏' : '展开为宽屏工作台', onClick: () => setPanelWidth(panelWidth > 900 ? PANEL_W : Math.min(PANEL_W_MAX, window.innerWidth - 32)) }, panelWidth > 900 ? '收窄' : '展开'),
       h('button', { className: 'fia-header-action', title: docked ? '切换为浮动窗' : '停靠为侧栏页', onClick: onToggleDock }, docked ? '浮动' : '停靠'),
       h('button', { className: 'fia-header-action', onClick: onClose, title: '关闭投资助手', 'aria-label': '关闭投资助手' }, '×'))),
@@ -4313,11 +4246,17 @@ function PanelBody(props: {
       onClick: () => selectTab(group.items[0].id),
     }, group.label))),
     h('div', { className: 'fia-workspace-main' },
-    h('nav', { className: 'fia-subnav dsn-tabs', 'aria-label': '投资助手二级导航' },
-      (TAB_GROUPS.find(g => g.items.some(t => t.id === tab)) ?? TAB_GROUPS[0]).items.map(t => h('button', {
-        key: t.id, type: 'button', 'data-tab': t.id, 'aria-current': tab === t.id ? 'page' : undefined,
-        onClick: () => selectTab(t.id),
-      }, t.label))),
+    (() => {
+      const group = TAB_GROUPS.find(g => g.items.some(t => t.id === tab)) ?? TAB_GROUPS[0]
+      const items: ReadonlyArray<{ id: string; label: string }> = group.items
+      const primary = group.id === 'market' ? items.filter(item => ['quotes', 'news', 'research'].includes(item.id)) : items
+      const more = items.filter(item => !primary.includes(item))
+      return h('nav', { className: 'fia-subnav dsn-tabs', 'aria-label': '投资助手二级导航' },
+        primary.map(t => h('button', { key: t.id, type: 'button', 'data-tab': t.id, 'aria-current': tab === t.id ? 'page' : undefined, onClick: () => selectTab(t.id) }, t.label)),
+        more.length ? h('select', { 'aria-label': '更多研究页面', value: more.some(t => t.id === tab) ? tab : '',
+          onChange: (e: { target: { value: string } }) => { if (e.target.value) selectTab(e.target.value) },
+        }, h('option', { value: '', disabled: true }, '更多'), more.map(t => h('option', { key: t.id, value: t.id }, t.label))) : null)
+    })(),
     agentSaved ? h('div', {
       style: {
         display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', fontSize: 12,
@@ -4327,17 +4266,17 @@ function PanelBody(props: {
       h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, agentSaved.text),
       agentSaved.tab ? h('button', { style: { ...S.btn, padding: '2px 8px' }, onClick: () => { selectTab(agentSaved.tab!); setAgentSaved(undefined) } }, '查看') : null,
       h('button', { style: { ...S.btn, padding: '2px 6px' }, onClick: () => setAgentSaved(undefined) }, '×')) : null,
-    liveError.state || liveError.live ? h('div', {
+    ['home', 'holdings'].includes(tab) && (liveError.state || liveError.live) ? h('div', {
       role: 'status',
       style: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', fontSize: 12, flexWrap: 'wrap',
         background: R.surface, color: DANGER, borderBottom: `1px solid ${V('--dsw-alias-border-l2', '#eee')}` },
     },
       h('span', { style: { flex: 1, minWidth: 0 } },
-        `${liveError.state ? '持仓读取失败' : '行情读取失败'}：${liveError.state || liveError.live}`,
-        liveAt ? ` · 仍显示 ${liveAt.slice(5, 16).replace('T', ' ')} 的报价` : ''),
+        liveError.state ? '持仓读取失败' : liveAt ? '行情更新失败，显示上次结果' : '行情读取失败'),
       h('button', { style: { ...S.btn, padding: '2px 8px' }, onClick: () => { void loadState(); void loadLive() } }, '重试')) : null,
-    h(SessionPicker, null),
-    focus ? h(InstrumentBar, {
+    h('details', { className: 'fia-delivery-options', hidden: tab !== 'home' && tab !== 'sources' },
+      h('summary', null, '对话投递'), h(SessionPicker, null)),
+    focus && ['quotes', 'dossier'].includes(tab) ? h(InstrumentBar, {
       focus,
       quote: focusQuote,
       ...(data.at ? { liveAt: data.at } : {}),
@@ -4349,7 +4288,7 @@ function PanelBody(props: {
       onAsk: askFocus,
       onClear: () => { setFocus(undefined); setRelatedOpen('') },
     }) : null,
-    focus && relatedOpen === `${focus.kind}:${focus.code}` ? h(InstrumentRelated, {
+    focus && ['quotes', 'dossier'].includes(tab) && relatedOpen === `${focus.kind}:${focus.code}` ? h(InstrumentRelated, {
       key: `${focus.kind}:${focus.code}`,
       code: focus.code,
       ...(focus.name ? { name: focus.name } : {}),
@@ -4377,19 +4316,13 @@ function PanelBody(props: {
         onOpenResearch: () => { selectTab('research') },
       }) : null,
       tab === 'home' ? h(OverviewWorkbench, { navigate: selectTab, deliver: deliverToChat, get: apiGet, useBus,
-        marketSummary: data.indices.length ? h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, data.indices.slice(0, 3).map(ix => h(IndexCard, { key: ix.code, ix }))) : h('p', { style: S.muted }, '暂无可用指数行情；打开行情页重试。'),
-        portfolioSummary: h('div', null,
-          h('p', null, `${data.holdings.length} 项持仓 · ${data.watchlist.length} 项自选`),
-          h('p', { style: S.muted }, '持仓快照不等于账户净资产，未取得可靠价格/汇率时不合并收益。'),
-          h('button', { style: S.btn, onClick: () => selectTab('capital') }, '查看账户与真实收益 →')),
-        onOpenAdvice: (id: string) => { if (selectTab('advice')) setAdviceSelection(id) },
-        onOpenPolicy: (id: string) => { if (selectTab('policy')) setPolicyFocus(id) } }) : null,
+        marketSummary: data.indices.length ? h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, data.indices.slice(0, 3).map(ix => h(IndexCard, { key: ix.code, ix }))) : h('p', { style: S.muted }, '暂无指数行情') }) : null,
       tab === 'journal' ? h(PersonalHome, { embedded: true, deliver: deliverToChat, navigate: selectTab, useBus, openReminders: () => { setBellOpen(true); void loadReminders() } }) : null,
-      tab === 'quotes' && chartFromDossier ? h('button', { style: S.btn, onClick: () => { if (selectTab('dossier', true)) { if (chartOrigin) setDossierTarget({ ...chartOrigin, at: Date.now() }); setChartFromDossier(false) } } }, '← 返回证券档案') : null,
+      tab === 'quotes' && quotesPane === 'chart' && chartFromDossier ? h('button', { style: S.btn, onClick: () => { if (selectTab('dossier', true)) { if (chartOrigin) setDossierTarget({ ...chartOrigin, at: Date.now() }); setChartFromDossier(false) } } }, '← 返回证券档案') : null,
       tab === 'quotes' ? h(QuotesView, {
-        data, quoteBy, loading, mutate, onOpen: props.onOpenAnalysis, onRefresh: () => void loadLive(), onNews: () => { selectTab('news') },
+        data, quoteBy, loading, mutate, onOpen: props.onOpenAnalysis, onRefresh: () => { void loadState().then(loadLive) },
         onSelectKline: (code, type) => { setChartFromDossier(false); setFocus({ code, type: type ?? 'stock' }); setKlineTarget(chartTargetFor({ code, type: type ?? 'stock' }, Date.now())) },
-        klineTarget,
+        klineTarget, view: quotesPane, onChangeView: setQuotesPane, liveUnavailable: !!liveError.live, hasPriorQuotes: !!liveAt,
         onFocusChart: (code, kind) => setFocus({ code, kind }),
       }) : null,
       tab === 'holdings' ? h(HoldingsView, { data, quoteBy, mutate, onOpen: props.onOpenAnalysis, holdingDraft, onHoldingDraftChange: setHoldingDraft }) : null,
@@ -4429,7 +4362,7 @@ function PanelBody(props: {
       tab === 'follow' ? h(FollowView, null) : null,
       tab === 'sources' ? h(SourcesWorkspace, { get: apiGet, post: apiPost, useBus, onDirtyChange: setSourcesDirty }, h(McpSourcesView, null)) : null,
       tab === 'skills' ? h(SkillsView, null) : null,
-      tab === 'health' ? h(HealthView, { health: data.health }) : null))))
+      tab === 'health' ? h(HealthView, { health: data.health, onSettings: () => { selectTab('sources') } }) : null))))
 }
 
 // ---- 追踪页（tab=follow）：只读档案 + 待解读任务投递（解读回会话，遵循一次一条纪律） ----

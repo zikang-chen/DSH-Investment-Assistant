@@ -61,7 +61,11 @@ try {
   const secondary = root.getByRole('navigation', { name: '投资助手二级导航' })
   const navigate = async (group: string, label?: string) => {
     await primary.getByRole('button', { name: group, exact: true }).click()
-    if (label) await secondary.getByRole('button', { name: label, exact: true }).click()
+    if (label) {
+      const direct = secondary.getByRole('button', { name: label, exact: true })
+      if (await direct.count()) await direct.click()
+      else await secondary.getByLabel('更多研究页面', { exact: true }).selectOption({ label })
+    }
   }
   const setTheme = async (theme: string) => {
     const control = root.locator('details.fia-appearance')
@@ -95,9 +99,14 @@ try {
     if (await control.getAttribute('open') === null) await control.locator('summary').click()
     await control.getByLabel('市场涨跌配色', { exact: true }).selectOption(appearance.marketMode)
     await control.locator('summary').click()
-    const groups: Record<string, string[]> = { overview: ['home', 'evidence'], judgement: ['advice'], market: ['quotes', 'macro', 'policy', 'news', 'dossier', 'discover', 'research', 'learn'], capital: ['holdings', 'capital', 'wealth', 'funds', 'follow'], settings: ['sources', 'skills', 'health'] }
+    const groups: Record<string, string[]> = { overview: ['home', 'evidence'], judgement: ['advice', 'strategy', 'journal'], market: ['quotes', 'macro', 'policy', 'news', 'dossier', 'discover', 'research', 'funds', 'follow'], capital: ['holdings', 'capital', 'wealth', 'learn'], settings: ['sources', 'skills', 'health'] }
     const group = Object.keys(groups).find(key => groups[key]!.includes(initialTab))
-    if (group) { await primary.locator(`[data-group="${group}"]`).click(); await secondary.locator(`[data-tab="${initialTab}"]`).click() }
+    if (group) {
+      await primary.locator(`[data-group="${group}"]`).click()
+      const direct = secondary.locator(`[data-tab="${initialTab}"]`)
+      if (await direct.count()) await direct.click()
+      else await secondary.getByLabel('更多研究页面', { exact: true }).selectOption(initialTab)
+    }
   }
   await page.setViewportSize({ width: 1440, height: 1000 })
   await fitPanel(1280)
@@ -108,8 +117,8 @@ try {
   await shot('light-dashboard')
   await setTheme('dark'); await shot('dark-dashboard')
   for (const [group, label, name] of [
-    ['投资判断', '判断', 'investment-advice'], ['市场研究', '宏观', 'market-research'],
-    ['我的资本', '持仓', 'portfolio'], ['设置', '数据源', 'data-sources'],
+    ['投资判断', '研究判断', 'investment-advice'], ['市场研究', '宏观', 'market-research'],
+    ['我的资本', '持仓与自选', 'portfolio'], ['设置', '数据源', 'data-sources'],
   ]) {
     await navigate(group, label); await shot(name)
     checks.push(`真实导航：${group} → ${label}`)

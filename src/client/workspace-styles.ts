@@ -27,6 +27,9 @@ export const WORKSPACE_CSS = `
 .fia-root .fia-panel-content{background:var(--fia-canvas);overflow-y:auto;overscroll-behavior:contain;min-height:0;min-width:0;flex:1;padding:18px;scrollbar-gutter:stable}
 .fia-root .fia-panel-content>div{min-width:0}
 .fia-root .fia-session-strip{border-bottom:1px solid var(--fia-border);background:var(--fia-surface);font-size:12px}
+.fia-root .fia-subnav select{min-width:0;max-width:8em;font-size:12px;min-height:30px;padding-block:2px}
+.fia-root .fia-delivery-options>summary{cursor:pointer;padding:5px 12px;color:var(--fia-secondary);font-size:12px}
+.fia-root .fia-workbench-title{margin:0;font-size:var(--fia-font-lg);color:var(--fia-text)}
 .fia-root .fia-eyebrow{font-size:10px;letter-spacing:.1em;font-weight:650;color:var(--fia-muted)}
 .fia-root .fia-number{font-variant-numeric:tabular-nums lining-nums;text-align:right}
 .fia-root .fia-page{display:grid;gap:16px;min-width:0;max-width:1240px;margin-inline:auto;width:100%}

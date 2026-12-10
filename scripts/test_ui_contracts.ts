@@ -83,7 +83,8 @@ test('advice detail uses the real API shape, race guard, source refs and server-
   assert.match(workspace, /detailSeq\.current === seq/)
   assert.match(workspace, /query\.set\('status', filter\)/)
   assert.match(workspace, /list\.data\?\.dueForReview/)
-  assert.match(workspace, /props\.onOpenPolicy\(doc\.id\)/)
+  assert.match(workspace, /onOpenPolicy\(ev\.ref!\)/)
+  assert.match(entry, /setPolicyFocus\(id\); selectTab\('policy'\)/)
 })
 test('explain modal retains research context and contains real dialog / Escape support', () => {
   assert.match(workspace, /el\.showModal\(\)/)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { fetchGlobalIndices, GLOBAL_OVERVIEW_SECIDS, globalIndicesForRegion, normalizeGlobalRegion } from '../src/data/global-indices.js'
 import { readSectorSide, sectorBoardSide } from '../src/data/market-sector-board.js'
 import { parseMarketNews, safeMarketNewsUrl, scanForPath, sourceClock } from '../src/client/market-scan.js'
@@ -50,4 +51,13 @@ assert.match(sourceClock('2026-12-10T03:10:00Z'), /11:10 北京时间/)
 assert.match(sourceClock('2026-12-10 11:10:00'), /时区未核/)
 assert.match(sourceClock('2026-12-09'), /源日期/)
 assert.equal(sourceClock(null), '时点未知')
-console.log('PASS market scan: bounded basket, row isolation, independent sector failures, scope changes, news status/links/time (offline)')
+const entry = readFileSync('src/client/index.tsx', 'utf8')
+const scan = readFileSync('src/client/market-scan.tsx', 'utf8')
+const quoteUi = entry.slice(entry.indexOf('function GlobalIndicesPanel('), entry.indexOf('// ---- 持仓 tab'))
+assert.doesNotMatch(quoteUi + scan, /ws_sector_ranking|行情时点未提供|本次缓存命中|state\.data\.source|row\.source/)
+assert.match(quoteUi, /非最新/)
+assert.match(scan, /更新失败，显示上次结果/)
+assert.match(quoteUi, /view === 'chart' \? h\('section'/)
+assert.equal((quoteUi.match(/h\(SearchAdd,/g) ?? []).length, 1)
+assert.doesNotMatch(quoteUi, /MarketScanBrief/)
+console.log('PASS market scan: bounded data, independent failures, market/watch/chart separation and clean visible labels (offline)')
