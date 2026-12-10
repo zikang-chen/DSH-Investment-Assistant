@@ -8,6 +8,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Logger } from '../log.js'
+import { checkLongTermAdvice } from './strategy-check.js'
 import {
   advicePromptHash,
   normalizeEvidenceKind,
@@ -101,7 +102,7 @@ export class AdviceStore {
   private loaded = false
   private readonly log?: Logger
 
-  constructor(dir: string, logger?: Logger) {
+  constructor(dir: string, logger?: Logger, private readonly enforceStrategy = false) {
     this.file = path.join(dir, 'advices.json')
     this.log = logger?.child('investment')
   }
@@ -143,11 +144,13 @@ export class AdviceStore {
   /** Validate then persist. An inadmissible advice is never stored. */
   async create(input: AdviceInput): Promise<CreateResult> {
     const outcome = validateAdvice(input)
-    if (!outcome.ok) {
-      return { error: '建议不满足证据与反证要求，未保存', errors: outcome.errors, warnings: outcome.warnings }
+    const strategy = checkLongTermAdvice(input, input.strategyCheck, this.enforceStrategy)
+    if (!outcome.ok || strategy.errors.length) {
+      return { error: '建议未通过证据与策略检查，未保存', errors: [...outcome.errors, ...strategy.errors], warnings: outcome.warnings }
     }
     const at = nowIso()
     const advice: InvestmentAdvice = {
+      ...(strategy.check ? { strategyCheck: strategy.check } : {}),
       adviceId: shortId(),
       userPrompt: input.userPrompt.trim(),
       createdAt: at,

@@ -3,6 +3,7 @@ import type { GlobalIndicesReport } from '../data/global-indices.js'
 import { PersonalHome } from './personal-home.js'
 import { FinanceTheme, ThemeControls, formatNumber, formatPercent } from './design-system/index.js'
 import { OverviewWorkbench, InvestmentWorkbench } from './workbench.js'
+import { TrackingOverview } from './tracking-panel.js'
 import { WORKSPACE_CSS } from './workspace-styles.js'
 import { FundWorkspace } from './fund-workspace.js'
 import { officialCollectPrompt, isCollectableUrl } from './policy-collect-model.js'
@@ -574,7 +575,8 @@ function IndexCard(props: { ix: IndexQuote; spark?: number[] }) {
 /** 观点触发式提醒条目（与 src/reminders.ts 的 Reminder 对齐）。 */
 interface ReminderItem {
   id: string
-  kind: 'move' | 'opinion'
+  kind: 'move' | 'opinion' | 'tracking'
+  adviceId?: string
   level: 'info' | 'warn'
   code: string
   name?: string
@@ -3984,6 +3986,7 @@ function PanelBody(props: {
   // 跨页聚焦：从「投资判断」的证据跳到政策页时，记录要聚焦的政策 id。
   const [policyFocus, setPolicyFocus] = useState('')
   const [adviceSelection, setAdviceSelection] = useState('')
+  const [trackingFocus, setTrackingFocus] = useState('')
   const [quotesPane, setQuotesPane] = useState<QuotesPane>('market')
   const [klineTarget, setKlineTargetState] = useState<ChartTarget | undefined>()
   const setKlineTarget = useCallback((target: ChartTarget) => { setKlineTargetState(target); setQuotesPane('chart') }, [])
@@ -4011,6 +4014,10 @@ function PanelBody(props: {
     setTab(id); try { window.localStorage.setItem(TAB_KEY, id) } catch { /* */ }
     return true
   }, [tab, sourcesDirty])
+  const openTrackingAdvice = (adviceId: string, ruleId: string) => {
+    if (!selectTab('advice')) return false
+    setTrackingFocus(ruleId); setAdviceSelection(adviceId); return true
+  }
   const [dossierTarget, setDossierTarget] = useState<{ code: string; name?: string; type?: 'stock' | 'fund'; secid?: string; market?: string; at: number } | undefined>()
   useEffect(() => {
     const openSecurity = (event: Event) => {
@@ -4227,7 +4234,8 @@ function PanelBody(props: {
               opacity: r.read ? 0.62 : 1,
             },
             onClick: () => {
-              props.onOpenAnalysis({ code: r.code, type: r.type === 'fund' ? 'fund' : 'stock', name: r.name })
+              if (r.kind === 'tracking' && r.adviceId) { if (!openTrackingAdvice(r.adviceId, r.id)) return }
+              else props.onOpenAnalysis({ code: r.code, type: r.type === 'fund' ? 'fund' : 'stock', name: r.name })
               setBellOpen(false)
               void apiPost('/reminders/read', { ids: [r.id] }).catch(() => {})
               void loadReminders()
@@ -4235,7 +4243,7 @@ function PanelBody(props: {
           },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
               h('span', { style: { ...S.tag, background: r.kind === 'opinion' ? 'var(--fia-warning-soft)' : BRAND_SOFT, color: r.kind === 'opinion' ? WARNING : BRAND } },
-                r.kind === 'opinion' ? '观点复核' : '行情异动'),
+                r.kind === 'tracking' ? '待调研' : r.kind === 'opinion' ? '观点复核' : '行情异动'),
               h('span', { style: { fontSize: 12, fontWeight: 600 } }, r.title),
               h('span', { style: { ...S.muted, marginLeft: 'auto', fontSize: 10 } }, r.at.slice(5, 16).replace('T', ' '))),
             h('div', { style: { ...S.muted, fontSize: 11, lineHeight: 1.5 } }, r.detail))))) : null,
@@ -4315,7 +4323,8 @@ function PanelBody(props: {
         onOpenAdvice: () => { selectTab('advice') },
         onOpenResearch: () => { selectTab('research') },
       }) : null,
-      tab === 'home' ? h(OverviewWorkbench, { navigate: selectTab, deliver: deliverToChat, get: apiGet, useBus,
+             tab === 'home' ? h(TrackingOverview, { get: apiGet, useBus, onOpenAdvice: openTrackingAdvice }) : null,
+tab === 'home' ? h(OverviewWorkbench, { navigate: selectTab, deliver: deliverToChat, get: apiGet, useBus,
         marketSummary: data.indices.length ? h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, data.indices.slice(0, 3).map(ix => h(IndexCard, { key: ix.code, ix }))) : h('p', { style: S.muted }, '暂无指数行情') }) : null,
       tab === 'journal' ? h(PersonalHome, { embedded: true, deliver: deliverToChat, navigate: selectTab, useBus, openReminders: () => { setBellOpen(true); void loadReminders() } }) : null,
       tab === 'quotes' && quotesPane === 'chart' && chartFromDossier ? h('button', { style: S.btn, onClick: () => { if (selectTab('dossier', true)) { if (chartOrigin) setDossierTarget({ ...chartOrigin, at: Date.now() }); setChartFromDossier(false) } } }, '← 返回证券档案') : null,
@@ -4334,7 +4343,7 @@ function PanelBody(props: {
       tab === 'evidence' ? h(EvidenceInbox, { deliver: deliverToChat }) : null,
       tab === 'learn' ? h(LearningView, { deliver: deliverToChat }) : null,
       tab === 'advice' ? h(InvestmentWorkbench, {
-        selectionId: adviceSelection, onSelectAdvice: setAdviceSelection,
+        selectionId: adviceSelection, onSelectAdvice: (id) => { setTrackingFocus(''); setAdviceSelection(id) }, trackingFocus, post: apiPost,
         deliver: deliverToChat,
         get: apiGet, useBus,
         navigate: selectTab,

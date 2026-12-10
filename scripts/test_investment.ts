@@ -168,16 +168,16 @@ await test('看多且上涨 → supported；看多却下跌 → contradicted', a
     { date: '2026-11-01', close: 3900 },
     { date: '2026-12-01', close: 4100 },
   ]
-  const up = verifyAdvice({ advice: bullish.advice!, prices, asOf: '2026-12-01' })
+  const up = verifyAdvice({ advice: { ...bullish.advice!, createdAt: '2026-11-01T00:00:00.000Z' }, prices, asOf: '2026-12-01' })
   assert.equal(up.status, 'supported')
   assert.ok(Math.abs((up.changePct ?? 0) - 5.13) < 0.05, String(up.changePct))
-  const down = verifyAdvice({ advice: bullish.advice!, prices: [{ date: '2026-11-01', close: 3900 }, { date: '2026-12-01', close: 3700 }], asOf: '2026-12-01' })
+  const down = verifyAdvice({ advice: { ...bullish.advice!, createdAt: '2026-11-01T00:00:00.000Z' }, prices: [{ date: '2026-11-01', close: 3900 }, { date: '2026-12-01', close: 3700 }], asOf: '2026-12-01' })
   assert.equal(down.status, 'contradicted')
 })
 await test('WATCH 类不能用涨跌判定：返回 inconclusive 并说明', async () => {
   const watch = await store.create(baseInput({ userPrompt: '测试：观望', assets: ['510300'], recommendation: 'WATCH' }))
   const result = verifyAdvice({
-    advice: watch.advice!,
+    advice: { ...watch.advice!, createdAt: '2026-11-01T00:00:00.000Z' },
     prices: [{ date: '2026-11-01', close: 4 }, { date: '2026-12-01', close: 4.4 }],
     asOf: '2026-12-01',
   })
@@ -187,7 +187,7 @@ await test('WATCH 类不能用涨跌判定：返回 inconclusive 并说明', asy
 await test('幅度小于阈值 → inconclusive（没有方向信号）', async () => {
   const advice = await store.create(baseInput({ userPrompt: '测试：小幅', assets: ['000001'], recommendation: 'CONSIDER_BUY' }))
   const result = verifyAdvice({
-    advice: advice.advice!,
+    advice: { ...advice.advice!, createdAt: '2026-11-01T00:00:00.000Z' },
     prices: [{ date: '2026-11-01', close: 100 }, { date: '2026-12-01', close: 100.5 }],
     asOf: '2026-12-01',
   })
@@ -195,14 +195,14 @@ await test('幅度小于阈值 → inconclusive（没有方向信号）', async 
 })
 await test('价格序列不足 → unverifiable，不猜', async () => {
   const advice = await store.create(baseInput({ userPrompt: '测试：缺价格', assets: ['000002'], recommendation: 'CONSIDER_BUY' }))
-  const result = verifyAdvice({ advice: advice.advice!, prices: [{ date: '2026-12-01', close: 10 }], asOf: '2026-12-01' })
+  const result = verifyAdvice({ advice: { ...advice.advice!, createdAt: '2026-11-01T00:00:00.000Z' }, prices: [{ date: '2026-12-01', close: 10 }], asOf: '2026-12-01' })
   assert.equal(result.status, 'unverifiable')
   assert.ok(result.notes.some((n) => n.includes('不足以覆盖')))
 })
 await test('带基准时给超额；未成交不统计为盈利', async () => {
   const advice = await store.create(baseInput({ userPrompt: '测试：基准比较', assets: ['000003'], recommendation: 'CONSIDER_BUY' }))
   const result = verifyAdvice({
-    advice: advice.advice!,
+    advice: { ...advice.advice!, createdAt: '2026-11-01T00:00:00.000Z' },
     prices: [{ date: '2026-11-01', close: 100 }, { date: '2026-12-01', close: 110 }],
     benchmark: [{ date: '2026-11-01', close: 4000 }, { date: '2026-12-01', close: 4080 }],
     asOf: '2026-12-01',

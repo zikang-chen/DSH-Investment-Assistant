@@ -15,7 +15,7 @@ import type { Logger } from './log.js'
  * 提醒落盘去重（同标的同类型 12 小时内只提醒一次），并通过 bus 推送到面板。
  */
 
-export type ReminderKind = 'move' | 'opinion'
+export type ReminderKind = 'move' | 'opinion' | 'tracking'
 export type ReminderLevel = 'info' | 'warn'
 
 export interface Reminder {
@@ -26,7 +26,9 @@ export interface Reminder {
   name?: string
   type: AssetType
   /** 触发时的涨跌幅（当日或自观点起累计）。 */
-  pct: number
+  pct?: number
+  /** 判断跟踪提醒可直接返回原判断。 */
+  adviceId?: string
   title: string
   detail: string
   at: string

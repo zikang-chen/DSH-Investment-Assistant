@@ -49,6 +49,10 @@ import { WealthPlanStore } from './wealth/plans.js'
 import { registerWealthTools } from './wealth/tools.js'
 import { AdviceStore } from './invest/store.js'
 import { registerInvestmentTools } from './invest/tools.js'
+import { TrackingStore, reminderFromTracking } from './invest/tracking-store.js'
+import { createTrackingEvidenceReader } from './invest/tracking-evidence.js'
+import { registerTrackingTool } from './invest/tracking-actions.js'
+import { investmentDecisionDiscipline } from './invest/decision-discipline.js'
 import { LearningStore } from './learn/explain.js'
 import { registerLearnTools } from './learn/tools.js'
 
@@ -153,8 +157,13 @@ export function apply(ctx: Context, config: Config) {
   // 观点触发式提醒：行情异动 + 资料库观点复核，落盘去重，推送到面板铃铛。
   const reminders = new ReminderStore(path.join(dataDir, 'reminders.json'), logger)
   void reminders.load().catch((err) => logger.fail('reminder store load failed', err))
+  let tracking: TrackingStore | undefined
   const scanRemindersNow = async (options?: ReminderOptions) => {
-    const result = await scanReminders(finance, store, vault, reminders, options)
+    const tracked = tracking?.scan().then(rows => rows.map(reminderFromTracking)).catch(err => {
+      logger.warn('judgment tracking scan failed', { error: String(err) }); return []
+    })
+    const original = await scanReminders(finance, store, vault, reminders, options)
+    const result = { ...original, added: [...original.added, ...await tracked ?? []] }
     if (result.added.length) {
       logger.info('reminders triggered', { added: result.added.length })
       bus.publish({ kind: 'reminder', count: result.added.length, at: result.at })
@@ -353,7 +362,7 @@ export function apply(ctx: Context, config: Config) {
   // 下一次 apply 就撞 "duplicate prefix route /plugins/dsh-finance/api"，整个 fiber 激活失败，
   // 连带它注册的 web 搜索提供方一起消失。包一层 try 保证卸载异常不阻断其他清理。
   ctx.effect(() => {
-    const disposeRoutes = registerRoutes(ctx.webServer, finance, store, mcp, history, skills, analyses, bus, vault, logger, reminders, scanRemindersNow, personal, growth, follow, policyStore, evidenceBundle, adviceRef, capitalRef, wealthRef, learnRef)
+    const disposeRoutes = registerRoutes(ctx.webServer, finance, store, mcp, history, skills, analyses, bus, vault, logger, reminders, scanRemindersNow, personal, growth, follow, policyStore, evidenceBundle, adviceRef, capitalRef, wealthRef, learnRef, () => tracking)
     return () => {
       try {
         disposeRoutes()
@@ -368,8 +377,17 @@ if (config.investment?.enabled !== false) {
     const investmentRoot = config.investment?.dir
       ? (path.isAbsolute(config.investment.dir) ? config.investment.dir : path.join(packageRoot, config.investment.dir))
       : path.join(dataDir, 'investment')
-    const advices = new AdviceStore(investmentRoot, logger)
+    const advices = new AdviceStore(investmentRoot, logger, true)
     adviceRef.current = advices
+    tracking = new TrackingStore(path.join(investmentRoot, 'judgment-tracking.json'), async id => {
+      if (!advices.isLoaded()) await advices.load()
+      return advices.get(id)
+    }, createTrackingEvidenceReader(finance), triggered => {
+      const at = new Date().toISOString()
+      bus.publish({ kind: 'tracking', at })
+      if (triggered) bus.publish({ kind: 'reminder', count: 1, at })
+    })
+    registerTrackingTool(ctx, tracking)
     ctx.effect(() => {
       void advices.load()
         .then(() => logger.info('investment advice ready', { dir: investmentRoot, advices: advices.all().length }))
@@ -390,7 +408,7 @@ if (config.investment?.enabled !== false) {
     })
   }
 
-  registerReminderTools(ctx, reminders, scanRemindersNow, bus)
+  registerReminderTools(ctx, reminders, scanRemindersNow, bus, tracking)
   // 定时扫描：10 分钟一次（插件卸载时随 effect 清理）。
   ctx.effect(() => {
     const t = setInterval(() => { void scanRemindersNow().catch(() => {}) }, 10 * 60_000)
@@ -441,6 +459,12 @@ if (config.investment?.enabled !== false) {
       '- panel_navigate 支持 type=fund：tab=dossier 打开基金档案、tab=quotes 打开基金K线聚焦。',
       '- When the panel sends an active position-analysis request, gather the requested data with finance tools and finish by calling save_position_analysis with the complete Markdown report.',
     ].join('\n'),
+  })
+
+  ctx.systemPrompt.section({
+    name: 'dsh-finance:decision-discipline',
+    order: 121.5,
+    text: investmentDecisionDiscipline,
   })
 
   ctx.systemPrompt.section({

@@ -57,6 +57,7 @@ export type BusEvent =
   | { kind: 'skills' }
   | { kind: 'mcp' }
   | { kind: 'reminder'; count: number; at: string }
+  | { kind: 'tracking'; at: string }
   /** 成长档案变更（Agent 在对话里判分/写规划/记复盘 → 面板即时回执刷新）。 */
   | { kind: 'growth'; action: 'profile' | 'plan' | 'quiz' | 'review'; at: string }
   | { kind: 'follow'; action: 'target' | 'snapshot' | 'job' | 'brief' | 'shadow'; targetId?: string; at: string }

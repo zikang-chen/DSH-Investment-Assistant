@@ -2,6 +2,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { PanelBus } from './panel-bus.js'
+import { combinedReminders } from './invest/tracking-actions.js'
+import type { TrackingStore } from './invest/tracking-store.js'
 import type { ReminderOptions, ReminderScanResult, ReminderStore } from './reminders.js'
 
 function asJson(value: unknown): JsonValue {
@@ -23,6 +25,7 @@ export function registerReminderTools(
   reminders: ReminderStore,
   scan: (options?: ReminderOptions) => Promise<ReminderScanResult>,
   bus: PanelBus,
+  tracking?: TrackingStore,
 ): void {
   ctx.tools.register(defineTool({
     name: 'check_reminders',
@@ -46,8 +49,8 @@ export function registerReminderTools(
         ok: true,
         scanned: result.scanned,
         added: result.added.length,
-        unread: reminders.unread(),
-        items: result.added.map((r) => ({ id: r.id, kind: r.kind, code: r.code, name: r.name, pct: r.pct, title: r.title, detail: r.detail })),
+        unread: (await combinedReminders(reminders, tracking)).unread,
+        items: result.added.map((r) => ({ id: r.id, kind: r.kind, code: r.code, name: r.name, adviceId: r.adviceId, pct: r.pct, title: r.title, detail: r.detail })),
       })
     },
   }))
@@ -58,12 +61,11 @@ export function registerReminderTools(
     parameters: { limit: { type: 'number', description: '返回条数，默认 20' } },
     output: jsonOut,
     async execute(args: { limit?: number }) {
-      await reminders.load()
-      const items = reminders.list(typeof args.limit === 'number' ? args.limit : 20)
+      const { items, unread, trackingUnavailable } = await combinedReminders(reminders, tracking, typeof args.limit === 'number' ? Math.max(1, Math.min(200, Math.trunc(args.limit))) : 20)
       return asJson({
         ok: true,
-        unread: reminders.unread(),
-        items: items.map((r) => ({ id: r.id, kind: r.kind, code: r.code, name: r.name, pct: r.pct, title: r.title, detail: r.detail, at: r.at, read: r.read })),
+        unread, trackingUnavailable,
+        items: items.map((r) => ({ id: r.id, kind: r.kind, code: r.code, name: r.name, adviceId: r.adviceId, pct: r.pct, title: r.title, detail: r.detail, at: r.at, read: r.read })),
       })
     },
   }))

@@ -84,6 +84,7 @@ export interface AdviceReview {
 }
 
 export interface InvestmentAdvice {
+  strategyCheck?: import('./strategy-check.js').StrategyCheck
   adviceId: string
   userPrompt: string
   createdAt: string
@@ -116,6 +117,7 @@ export interface InvestmentAdvice {
 }
 
 export interface AdviceInput {
+  strategyCheck?: unknown
   userPrompt: string
   assets: string[]
   market: Market

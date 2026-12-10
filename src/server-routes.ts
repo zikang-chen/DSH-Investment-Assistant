@@ -53,6 +53,8 @@ import type { EvidenceRepository } from './evidence/repository.js'
 import type { EvidenceWorkflow } from './evidence/workflow.js'
 import { EVIDENCE_REQUEST_STATUSES } from './evidence/schema.js'
 import type { AdviceStore } from './invest/store.js'
+import type { TrackingStore } from './invest/tracking-store.js'
+import { combinedReminders, markCombinedRead, trackingAction } from './invest/tracking-actions.js'
 import { adviceBrief } from './invest/store.js'
 import { RECOMMENDATION_LABEL } from './invest/schema.js'
 import type { CapitalStore } from './capital/ledger.js'
@@ -306,6 +308,7 @@ export function registerRoutes(
   wealth?: { current?: WealthPlanStore },
   /** 金融学习（面板「学习」页：概念检索、三级解释、学习进度）。 */
   learn?: { current?: LearningStore },
+  tracking?: () => TrackingStore | undefined,
 ): () => void {
   const portfolioVersions = new PortfolioVersionStore(path.join(path.dirname(store.path), 'portfolio-strategy'))
   return webServer.register({
@@ -318,6 +321,12 @@ export function registerRoutes(
         const denied = accessError(req)
         if (denied) return sendJson(res, 403, { ok: false, error: denied })
         if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) return sendJson(res, 415, { ok: false, error: '仅接受application/json' })
+        if (sub === '/judgment-tracking' && (req.method === 'GET' || req.method === 'POST')) {
+          const service = tracking?.()
+          if (!service) return sendJson(res, 200, { ok: false, error: '判断跟踪未启用' })
+          const body = req.method === 'POST' ? await readBody(req) : { action: 'list', adviceId: url.searchParams.get('adviceId') }
+          return sendJson(res, 200, await trackingAction(service, body, true))
+        }
         await store.load()
         if (personal && (sub === '/personal' || sub.startsWith('/personal/'))) {
           await personal.load()
@@ -1331,15 +1340,15 @@ export function registerRoutes(
 
         // ---- 观点触发式提醒 ----
         if (reminders && req.method === 'GET' && sub === '/reminders') {
-          await reminders.load()
-          return sendJson(res, 200, { ok: true, items: reminders.list(), unread: reminders.unread() })
+          return sendJson(res, 200, { ok: true, ...await combinedReminders(reminders, tracking?.()) })
         }
         if (reminders && req.method === 'POST' && sub === '/reminders/read') {
           const body = await readBody(req)
           const ids = Array.isArray(body.ids) ? body.ids.map(String) : undefined
-          const n = await reminders.markRead(ids)
-          bus.publish({ kind: 'reminder', count: reminders.unread(), at: new Date().toISOString() })
-          return sendJson(res, 200, { ok: true, read: n, unread: reminders.unread() })
+          const n = await markCombinedRead(reminders, tracking?.(), ids)
+          const { unread } = await combinedReminders(reminders, tracking?.())
+          bus.publish({ kind: 'reminder', count: unread, at: new Date().toISOString() })
+          return sendJson(res, 200, { ok: true, read: n, unread })
         }
         if (scan && req.method === 'POST' && sub === '/reminders/check') {
           const body = await readBody(req)
@@ -1350,7 +1359,7 @@ export function registerRoutes(
           if (result.added.length) {
             bus.publish({ kind: 'reminder', count: result.added.length, at: result.at })
           }
-          return sendJson(res, 200, { ok: true, ...result, unread: reminders?.unread() ?? 0 })
+          return sendJson(res, 200, { ok: true, ...result, unread: reminders ? (await combinedReminders(reminders, tracking?.())).unread : 0 })
         }
         if (req.method === 'POST' && sub === '/mutate') {
           const body = await readBody(req)

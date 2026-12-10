@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { TrackingEditor } from './tracking-panel.js'
 import type { AdviceEvidence, InvestmentAdvice } from '../invest/schema.js'
 import { Button, PageHeader, StatusBadge, EmptyState } from './design-system/index.js'
 import {
@@ -100,7 +101,7 @@ function EvidenceListView({ rows, onOpenPolicy }: { rows: AdviceEvidence[]; onOp
   return <ul className="fia-evidence-list">{rows.map((ev, i) => <li key={i}><div><StatusBadge tone="neutral">{EVIDENCE_LABEL[ev.kind] ?? ev.kind}</StatusBadge><span className="fia-evidence-date">数据 {displayDay(ev.asOf)}</span></div><p>{ev.claim}</p><div className="fia-citation">{ev.source}{ev.ref && <> · {ev.ref.startsWith('pol-') ? <button type="button" className="fia-text-link" onClick={() => onOpenPolicy(ev.ref!)}>打开政策原文 ↗</button> : isSafeSourceUrl(ev.ref) ? <a href={ev.ref} target="_blank" rel="noopener noreferrer">查看原始材料 ↗</a> : <span>{ev.ref}</span>}</>}</div></li>)}</ul>
 }
 
-export function InvestmentWorkbench(props: WorkbenchProps & { onOpenPolicy: (id: string) => void; selectionId: string; onSelectAdvice: (id: string) => void }) {
+export function InvestmentWorkbench(props: WorkbenchProps & { post: <T>(path: string, body: unknown) => Promise<T>; trackingFocus?: string; onOpenPolicy: (id: string) => void; selectionId: string; onSelectAdvice: (id: string) => void }) {
   const [filter, setFilter] = useState('all')
   const [limit, setLimit] = useState(40)
   const query = new URLSearchParams({ limit: String(limit) })
@@ -169,6 +170,7 @@ export function InvestmentWorkbench(props: WorkbenchProps & { onOpenPolicy: (id:
           <Section title="行动需要满足的条件"><ul className="fia-report-list">{advice.recommendationConditions.map((line, i) => <li key={i}>{line}</li>)}</ul>{advice.proposedAction ? <><StatusBadge tone="neutral">条件方案</StatusBadge><p>{advice.proposedAction.summary}</p><ul className="fia-report-list">{advice.proposedAction.conditions.map((line, i) => <li key={i}>{line}</li>)}</ul></> : <p className="fia-muted">没有行动方案。数据不足时不生成价格或仓位建议。</p>}</Section>
           {advice.portfolioContextUsed ? <Section title="我的资本影响"><StatusBadge tone="warning">使用了组合概要</StatusBadge><p className="fia-muted">以下为研究中记录的风险约束；授权与风险测算情况需另行核对。</p><ul className="fia-report-list">{advice.riskConstraints.map((r, i) => <li key={i}>{r}</li>)}</ul></Section> : <p className="fia-local-note">本条研究未声明使用个人资本数据。</p>}
           {advice.unresolvedQuestions.length > 0 && <Section title="尚缺的证据"><ul className="fia-report-list">{advice.unresolvedQuestions.map((line, i) => <li key={i}>{line}</li>)}</ul><Button disabled={sending} onClick={() => void send(`请读取投资判断 ${advice.adviceId}，针对其 unresolvedQuestions 检查数据源和缓存；只为会影响核心结论的缺口用 evidence_request_create 创建证据请求，保留原任务上下文，不要编数据。`)}>让 Agent 检查证据缺口</Button></Section>}
+          <TrackingEditor key={advice.adviceId} advice={advice} get={props.get} post={props.post} useBus={props.useBus} focusId={props.trackingFocus} />
           <details className="fia-source-details"><summary>资料引用、估值与数据时点</summary><dl><dt>数据日期</dt><dd>{displayDay(advice.dataFreshness.asOf)} · {advice.dataFreshness.note || '未附说明'}</dd><dt>估值摘要</dt><dd>{advice.valuationSummary || '尚无可靠估值数据'}</dd><dt>行情快照</dt><dd>{advice.marketSnapshot.length ? advice.marketSnapshot.map((snap, i) => <p key={i}>{displayDay(snap.asOf)} · {snap.note}</p>) : '未保存价格快照，不生成价格区间'}</dd><dt>计算引用</dt><dd>{advice.calculationRefs.join('；') || '未附计算引用'}</dd><dt>情景假设</dt><dd>{advice.scenarioAssumptions.join('；') || '未设置'}</dd></dl></details>
           <div className="fia-explain-shortcuts"><strong>看懂这份研究</strong>{EXPLAIN_TERMS.filter(t => `${advice.userPrompt} ${advice.rationale.join(' ')} ${advice.valuationSummary} ${advice.supporting.map(e => e.claim).join(' ')}`.toLowerCase().includes(t.toLowerCase())).map(t => <Button key={t} variant="ghost" onClick={() => setTerm(t)}>{t} ⓘ</Button>)}<Button variant="ghost" onClick={() => setTerm('PE')}>解释金融术语</Button></div>
           <Section title="下一次观察与复核" meta={<span className="fia-number">{displayDay(advice.nextReviewAt)}</span>}><p className="fia-muted">对照原判断、触发条件与最新证据，记录复核结果。</p>{advice.reviews.map((r, i) => <div className="fia-review-note" key={i}><strong>{displayDay(r.reviewedAt)} · {r.outcome === 'supported' ? '获得支持' : r.outcome === 'contradicted' ? '发现反证' : '仍无定论'}</strong><p>{r.note}</p><p className="fia-muted">数据 {displayDay(r.dataAsOf)} · 条件触发：{r.conditionTriggered === undefined ? '未核实' : r.conditionTriggered ? '是' : '否'}</p></div>)}</Section>
