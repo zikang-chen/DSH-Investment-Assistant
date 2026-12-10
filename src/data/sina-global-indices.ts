@@ -16,6 +16,8 @@ import { globalQuoteMeta, globalSourceTime } from './metric.js'
 import {
   GLOBAL_INDICES_TIMEOUT_MS,
   GLOBAL_INDEX_DEFS,
+  globalIndicesForRegion,
+  type GlobalRegionFilter,
   type GlobalIndexDef,
   type GlobalIndexRow,
 } from './global-indices.js'
@@ -259,10 +261,10 @@ export async function fetchUs10yFromDailyHistory(options: { signal?: AbortSignal
 
 /** 一次请求取全部品种（新浪支持逗号分隔），失败时抛错交给 registry 回落。 */
 export async function fetchSinaGlobalIndices(
-  region: 'all' | GlobalIndexDef['region'],
+  region: GlobalRegionFilter,
   options: { signal?: AbortSignal } = {},
 ): Promise<{ rows: GlobalIndexRow[]; failed: number }> {
-  const defs = region === 'all' ? GLOBAL_INDEX_DEFS : GLOBAL_INDEX_DEFS.filter((d) => d.region === region)
+  const defs = globalIndicesForRegion(region)
   const symbols = defs.map((d) => SINA_SYMBOL_BY_SECID[d.secid]).filter((s): s is string => !!s)
   if (!symbols.length) return { rows: [], failed: defs.length }
   const text = await httpGetText(`${SINA_GLOBAL_URL}${symbols.join(',')}`, {}, {

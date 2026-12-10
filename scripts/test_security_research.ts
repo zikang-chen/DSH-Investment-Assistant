@@ -77,7 +77,7 @@ test('security entry, detail, chart and private-data boundaries are actually wir
   assert.match(entry, /h\(SecurityWorkspace/)
   assert.match(entry, /window\.addEventListener\(SECURITY_OPEN_EVENT/)
   assert.match(entry, /window\.removeEventListener\(SECURITY_OPEN_EVENT/)
-  assert.match(entry, /onChart: \(item\) => \{ if \(!selectTab\('quotes'\)\) return; setChartFromDossier\(true\); setChartOrigin\(item\); setKlineTarget\(chartTargetFor\(item, Date\.now\(\)\)\)/)
+  assert.match(entry, /onChart: \(item\) => \{ if \(!selectTab\('quotes'\)\) return; setChartFromDossier\(true\); setChartOrigin\(item\); setFocus\(item\); setKlineTarget\(chartTargetFor\(item, Date\.now\(\)\)\)/)
   assert.match(detail, /sequence\.current === id/)
   assert.match(detail, /section\.provider/)
   assert.match(detail, /section\.dataAsOf/)
@@ -121,8 +121,8 @@ test('per-analysis consent cannot leak across identities or remounts', () => {
 test('shell renders stable identity helpers and truthful K-line states', () => {
   assert.match(entry, /const historyKindOf = useCallback\(/)
   assert.match(entry, /historyKind: historyKindOf/)
-  assert.match(entry, /setLoaded\(null\); setHist\(null\); setManifest\(null\); setHistError\(''\)/)
-  assert.match(entry, /本地历史读取失败：\$\{histError\}/)
+  assert.match(entry, /setLoaded\(\{ code: c, kind: k \}\); setHist\(null\); setManifest\(null\); setHistError\(''\)/)
+  assert.match(entry, /loading: busy, error: histError, updatedAt: hist\?\.updatedAt/)
   assert.match(entry, /if \(id === 'dossier' && tab !== 'dossier' && !preserveReturn\) setSecurityReturnTab\(tab\)/)
 })
 test('double-click opens K-line and dossier while single click stays explicit', () => {
@@ -131,7 +131,7 @@ test('double-click opens K-line and dossier while single click stays explicit', 
   assert.match(entry, /onDoubleClick: \(\) => rowDouble\(/)
   assert.match(entry, /requestSecurityOpen\(\{ code: hd\.code, name: q\?\.name \|\| hd\.name, type: hd\.type \}\)/)
   assert.match(entry, /const GLOBAL_REGIONS/)
-  assert.match(entry, /useState\('us'\)/)
+  assert.match(entry, /useState\('overview'\)/)
   assert.match(entry, /\/global-indices\?region=/)
 })
 console.log(`[security-research] ${passed} pure/static groups passed; browser and live-provider coverage are separate.`)

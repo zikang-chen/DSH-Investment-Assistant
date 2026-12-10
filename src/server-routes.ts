@@ -10,6 +10,7 @@ import type { McpManager } from './mcp/manager.js'
 import { buildStockDossier, dossierSummary } from './data/dossier.js'
 import { buildFundDossier } from './data/fund-dossier.js'
 import { normalizeGlobalRegion } from './data/global-indices.js'
+import { readSectorSide } from './data/market-sector-board.js'
 import { fetchGlobalQuote, fetchGlobalKline, clampGlobalKlineBars } from './data/global-quotes.js'
 import { fetchSinaFuturesKline } from './data/sina-global-futures.js'
 import { listCnDatasets, fetchCnDataset, checkCnBridge } from './data/cn-datasets.js'
@@ -1162,7 +1163,7 @@ export function registerRoutes(
           if (!region) {
             return sendJson(res, 400, {
               ok: false, at: new Date().toISOString(), region: null, rows: [], cacheHits: 0, failed: 0,
-              error: `未知区域：${rawRegion}；可选 us/asia/europe/china/all`,
+              error: `未知区域：${rawRegion}；可选 overview/us/asia/europe/china/commodities/all`,
             })
           }
           const report = await finance.getGlobalIndices(region)
@@ -1225,27 +1226,15 @@ export function registerRoutes(
             return sendJson(res, 200, { ok: false, error: err instanceof Error ? err.message : String(err) })
           }
         }
-        if (req.method === 'GET' && sub === '/market') {
-          const [gain, lose] = await Promise.all([finance.getSectorBoard('desc'), finance.getSectorBoard('asc')])
-          const snapshot = await buildLiveSnapshot(finance, [])
-          const pctOf = (r: unknown): number => {
-            const o = (r ?? {}) as Record<string, unknown>
-            return Number(o.changePct ?? o.changePercent ?? o.zdf ?? NaN)
+        if (req.method === 'GET' && (sub === '/market/sectors' || sub === '/market')) {
+          const readSide = (order: 'asc' | 'desc') => readSectorSide(direction => finance.getSectorBoard(direction), order)
+          if (sub === '/market/sectors') {
+            const order = url.searchParams.get('order')
+            if (order !== 'asc' && order !== 'desc') return sendJson(res, 400, { ok: false, error: 'order 仅支持 asc / desc' })
+            return sendJson(res, 200, await readSide(order))
           }
-          // 兜底：某些 provider 会忽略 order 参数（两个榜返回同一份数据），
-          // 这里按涨跌幅自行排序，保证「领跌 = 真的在跌」。
-          const sortByPct = (rows: unknown[], dir: 'desc' | 'asc') => [...rows]
-            .sort((a, b) => (dir === 'desc' ? pctOf(b) - pctOf(a) : pctOf(a) - pctOf(b)))
-          const g = gain.ok && Array.isArray(gain.data) ? gain.data as unknown[] : []
-          const l = lose.ok && Array.isArray(lose.data) ? lose.data as unknown[] : []
-          const gainers = sortByPct(g, 'desc').slice(0, 10)
-          const losers = sortByPct(l.length ? l : g, 'asc').slice(0, 10)
-          return sendJson(res, 200, {
-            at: new Date().toISOString(),
-            indices: snapshot.indices,
-            gainers,
-            losers,
-          })
+          const [gain, lose, snapshot] = await Promise.all([readSide('desc'), readSide('asc'), buildLiveSnapshot(finance, [])])
+          return sendJson(res, 200, { at: new Date().toISOString(), indices: snapshot.indices, gain, lose, gainers: gain.rows, losers: lose.rows })
         }
         if (req.method === 'GET' && sub === '/news') {
           const code = url.searchParams.get('code')

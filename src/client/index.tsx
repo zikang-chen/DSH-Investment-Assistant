@@ -1,3 +1,5 @@
+import { MarketScanBrief, MarketReadStatus, marketScanCss, sourceClock, useMarketRead } from './market-scan.js'
+import type { GlobalIndicesReport } from '../data/global-indices.js'
 import { PersonalHome } from './personal-home.js'
 import { FinanceTheme, ThemeControls, formatNumber, formatPercent } from './design-system/index.js'
 import { OverviewWorkbench, InvestmentWorkbench } from './workbench.js'
@@ -1166,15 +1168,19 @@ function SearchAdd(props: { onAdd: (code: string, type: AssetType) => void }) {
 // ---- 行情 tab ----
 /** 全球主要指数：默认美国，可切换亚太/欧洲/中国；接口返回 null 时显示 —，不补 0。 */
 const GLOBAL_REGIONS: Array<{ id: string; label: string }> = [
-  { id: 'us', label: '美国' }, { id: 'asia', label: '亚太' }, { id: 'europe', label: '欧洲' }, { id: 'china', label: '中国' }, { id: 'commodities', label: '商品/利率' },
+  { id: 'overview', label: '重点' }, { id: 'us', label: '美国' }, { id: 'asia', label: '亚太' }, { id: 'europe', label: '欧洲' }, { id: 'china', label: '中国' }, { id: 'commodities', label: '商品/利率' },
 ]
-interface GlobalIndexRow { secid: string; name: string; region?: string; price?: number | null; changePct?: number | null; change?: number | null; asOf?: string; source?: string }
-function GlobalIndicesPanel() {
-  const [region, setRegion] = useState('us')
-  const [rows, setRows] = useState<GlobalIndexRow[]>([])
-  const [at, setAt] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+type GlobalIndexRow = GlobalIndicesReport['rows'][number]
+function parseGlobalScan(value: unknown): GlobalIndicesReport {
+  const report = value as GlobalIndicesReport
+  if (!report?.ok || !Array.isArray(report.rows)) throw new Error(report?.error || '全球行情响应不可用')
+  return report
+}
+function GlobalIndicesPanel({ revision }: { revision: number }) {
+  const [region, setRegion] = useState('overview')
+  const target = region
+  const state = useMarketRead(apiGet, `/global-indices?region=${encodeURIComponent(target)}`, revision, parseGlobalScan)
+  const rows = state.data?.region === region ? state.data.rows : []
   const [openIndex, setOpenIndex] = useState('')
   const [indexBars, setIndexBars] = useState<{ secid: string; bars: HistBar[]; error?: string; source?: string } | undefined>()
   const indexSeq = useRef(0)
@@ -1189,36 +1195,25 @@ function GlobalIndicesPanel() {
     } catch (err) { if (indexSeq.current === seq) setIndexBars({ secid: row.secid, bars: [], error: errText(err) }) }
   }
   const openRow = rows.find(row => row.secid === openIndex)
-  const load = useCallback(async (target: string) => {
-    setLoading(true); setError(''); setOpenIndex(''); setIndexBars(undefined)
-    try {
-      const r = await apiGet<{ ok?: boolean; at?: string; rows?: GlobalIndexRow[]; error?: string }>(`/global-indices?region=${encodeURIComponent(target)}`)
-      if (r.ok === false) throw new Error(r.error || '全球行情读取失败')
-      setRows(r.rows ?? []); setAt(r.at ?? '')
-    } catch (err) { setError(errText(err)) } finally { setLoading(false) }
-  }, [])
-  useEffect(() => { void load(region) }, [region, load])
   return h('div', { style: S.group },
     h('div', { style: S.groupHead },
       h('div', { style: { ...S.title, marginBottom: 0 } }, '全球行情'),
-      h('span', { style: { ...S.muted, marginLeft: 'auto', fontSize: 11 } }, loading ? '加载中…' : at ? `抓取 ${at.slice(0, 16).replace('T', ' ')}` : '未读取'),
-      h('button', { style: { ...S.btn, padding: '2px 8px' }, onClick: () => void load(region), disabled: loading }, loading ? '…' : '刷新')),
+      h(MarketReadStatus, { ...state, hasData: rows.length > 0 })),
     h('div', { style: { padding: 9, display: 'flex', flexDirection: 'column', gap: 8 } },
       h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } },
         GLOBAL_REGIONS.map(item => h('button', {
-          key: item.id, type: 'button', onClick: () => setRegion(item.id),
+          key: item.id, type: 'button', onClick: () => { if (region !== item.id) { indexSeq.current++; setOpenIndex(''); setIndexBars(undefined); setRegion(item.id) } },
           'aria-pressed': region === item.id,
           style: { ...S.btn, padding: '3px 10px', borderRadius: 999, border: `1px solid ${region === item.id ? BRAND : R.line}`, background: region === item.id ? BRAND_SOFT : S.btn.background, color: region === item.id ? BRAND : S.btn.color, fontWeight: region === item.id ? 600 : 400 },
         }, item.label))),
-      error
-        ? h('div', { role: 'alert', style: { ...S.muted, color: DANGER, fontSize: 12, lineHeight: 1.7 } }, `全球行情读取失败：${error}。可重试；不会用旧数据冒充最新。`)
-        : loading && rows.length === 0
-          ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 6 } }, [0, 1, 2].map(i => h(Skeleton, { key: i, w: '100%', h: 58 })))
-          : rows.length === 0
-            ? h(EmptyState, { icon: h(IconChart, { size: 20 }), text: '暂无全球指数数据，点刷新重试。' })
-            : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 6 } },
+      state.pending && rows.length === 0
+        ? h(Skeleton, { w: '100%', h: 58 })
+        : rows.length === 0
+          ? state.error ? null : h(EmptyState, { icon: h(IconChart, { size: 20 }), text: '暂无该区域行情' })
+          : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: 6 } },
               rows.map(row => {
-                const pct = typeof row.changePct === 'number' ? row.changePct : undefined
+                const isYield = row.secid === '171.US10Y'
+                 const pct = !row.error && !isYield && Number.isFinite(row.changePct) ? row.changePct! : undefined
                 const color = colorOf(pct)
                 const active = openIndex === row.secid
                 return h('button', {
@@ -1230,9 +1225,9 @@ function GlobalIndicesPanel() {
                     h('span', { style: { fontWeight: 600, fontSize: 11.5, flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, title: row.name }, row.name),
                     pct === undefined ? null : h('span', { style: { color, fontWeight: 600, fontSize: 11.5, fontVariantNumeric: 'tabular-nums', flex: '0 0 auto' } }, `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`)),
                   h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 } },
-                    h('span', { style: { fontSize: 15, fontWeight: 700, fontVariantNumeric: 'tabular-nums' } }, typeof row.price === 'number' ? formatNumber(row.price, { decimals: 2 }) : '—'),
-                    typeof row.change === 'number' ? h('span', { style: { ...S.muted, fontSize: 10.5, fontVariantNumeric: 'tabular-nums' } }, `${row.change >= 0 ? '+' : ''}${formatNumber(row.change, { decimals: 2 })}`) : null),
-                  h('span', { style: { ...S.muted, fontSize: 10 } }, `${row.region ?? region}${row.asOf ? ` · ${row.asOf}` : ''} · 东财${active ? ' · 收起' : ' · 看K线'}`))
+                    h('span', { style: { fontSize: 15, fontWeight: 700, fontVariantNumeric: 'tabular-nums' } }, !row.error && Number.isFinite(row.price) ? `${formatNumber(row.price!, { decimals: isYield ? 3 : 2 })}${isYield ? '%' : ''}` : '—'),
+                    !row.error && !isYield && Number.isFinite(row.change) ? h('span', { style: { ...S.muted, fontSize: 10.5, fontVariantNumeric: 'tabular-nums' } }, `${row.change! >= 0 ? '+' : ''}${formatNumber(row.change, { decimals: 2 })}`) : null),
+                  h('span', { style: { ...S.muted, fontSize: 10 } }, row.error ? '报价不可用 · 仍可查看走势' : `${sourceClock(row.asOf)} · ${row.source === 'eastmoney-push2' ? '东财' : row.source || '来源未知'}${row.meta?.quoteStatus === 'latest-close' ? ' · 最近收盘' : row.meta?.quoteStatus === 'outdated' ? ' · 非最新' : ''}`))
               })),
       openRow ? h('div', { style: { borderTop: `1px solid ${R.line}`, paddingTop: 8 } },
         h('div', { style: { ...S.title, marginBottom: 6 } }, `${openRow.name} · 日K${indexBars?.bars?.length ? ` · ${indexBars.bars.length} 根（${String(indexBars.bars[0]!.date).slice(0, 10)} → ${String(indexBars.bars[indexBars.bars.length - 1]!.date).slice(0, 10)}）` : ''}${indexBars?.secid === openRow.secid && indexBars.source === 'tencent-kline' ? ' · 腾讯兜底' : ''}`),
@@ -1242,7 +1237,7 @@ function GlobalIndicesPanel() {
             ...(indexBars.error ? { error: indexBars.error } : {}),
             onRetry: () => void toggleIndex(openRow, true) })
           : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, h(Skeleton, { w: '100%', h: 140 }))) : null,
-      h('div', { style: { ...S.muted, fontSize: 11, lineHeight: 1.6 } }, '来源：东方财富全球指数，不可用时日K回落腾讯。点击指数可展开日K或分时。')))
+      state.data?.failed ? h('small', { style: S.muted }, `${state.data.failed} 项报价不可用`) : null))
 }
 
 function QuotesView(props: {
@@ -1251,6 +1246,7 @@ function QuotesView(props: {
   loading: boolean
   mutate: (a: string, p: Record<string, unknown>) => void
   onOpen: (item: AnalysisItem) => void
+  onNews: () => void
   onRefresh?: () => void
   /** 点击个股行 → 下方K线工作区加载该标的（行情与K线已合并）。 */
   onSelectKline?: (code: string, type?: AssetType) => void
@@ -1262,7 +1258,7 @@ function QuotesView(props: {
   const { data, quoteBy, loading, mutate } = props
   const [wCode, setWCode] = useState('')
   const [wType, setWType] = useState<AssetType>('stock')
-  const ago = useAgo(data.at)
+  const [scanRevision, setScanRevision] = useState(0)
   const chartRef = useRef<HTMLDivElement | null>(null)
   const pickKline = (code: string, type?: AssetType) => {
     props.onSelectKline?.(code, type)
@@ -1294,19 +1290,15 @@ function QuotesView(props: {
 
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
     h(SearchAdd, { onAdd: (code, type) => mutate('addWatch', { code, type }) }),
-    h(GlobalIndicesPanel, null),
-    group('市场总览',
-      h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
-        h('span', null, loading ? '刷新中…' : `${ago}更新`),
-        h('button', { style: { ...S.btn, padding: '2px 8px' }, disabled: loading, onClick: () => props.onRefresh?.() }, '刷新')),
-      data.indices.length === 0
-        ? (loading
-          ? h('div', { style: { display: 'flex', gap: 6 } }, h(Skeleton, { w: 104, h: 46 }), h(Skeleton, { w: 104, h: 46 }), h(Skeleton, { w: 104, h: 46 }))
-          : h(EmptyState, { icon: h(IconChart, { size: 20 }), text: '暂无指数数据，点右上角刷新重试' }))
-        : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 6 } },
-          data.indices.map((ix) => h(IndexCard, { key: ix.code, ix })))),
-    h(SectorsPanel, null),
-    group('自选 · 行情走势', `${watchQuotes.length} 只`,
+    h('section', { className: 'fia-scan', 'data-panel-anchor': 'market-scan' },
+      h('style', null, marketScanCss),
+      h('div', { className: 'fia-scan-header' }, h('h2', null, '市场速览'), h('div', { className: 'fia-scan-header' },
+        h('button', { type: 'button', className: 'fia-scan-button', onClick: () => setScanRevision(x => x + 1) }, '刷新速览'),
+        h('button', { type: 'button', className: 'fia-scan-button', onClick: () => { chartRef.current?.focus({ preventScroll: true }); chartRef.current?.scrollIntoView({ block: 'start' }) } }, '跳到 K 线'))),
+      h(GlobalIndicesPanel, { revision: scanRevision }),
+      h(MarketScanBrief, { get: apiGet, revision: scanRevision, onNews: props.onNews })),
+    group('自选 · 行情走势', h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } }, `${watchQuotes.length} 只`,
+      h('button', { type: 'button', style: { ...S.btn, padding: '2px 8px' }, disabled: loading, onClick: props.onRefresh }, '刷新自选')),
       watchQuotes.length === 0
         ? h(EmptyState, {
           icon: h(IconChart, { size: 20 }),
@@ -1326,7 +1318,7 @@ function QuotesView(props: {
         h('button', { style: S.btnPrimary, onClick: addWatch }, '添加'),
 
       ]),
-    h('div', { ref: chartRef }, props.klineTarget?.secid && isGlobalSecurity({ ...props.klineTarget, type: props.klineTarget.kind === 'fund' ? 'fund' : 'stock' })
+    h('div', { ref: chartRef, tabIndex: -1, 'aria-label': 'K 线工作区' }, props.klineTarget?.secid && isGlobalSecurity({ ...props.klineTarget, type: props.klineTarget.kind === 'fund' ? 'fund' : 'stock' })
       ? h(GlobalSecurityChart, { key: props.klineTarget.secid, target: props.klineTarget, get: apiGet })
       : h(KlineView, { data, requested: props.klineTarget, onFocus: props.onFocusChart })),
     h('div', { style: { ...S.muted, fontSize: 11, display: 'flex', gap: 8, flexWrap: 'wrap', padding: '0 2px' } },
@@ -1605,66 +1597,6 @@ function MacroView(props: { active: boolean }) {
 // ---- 基金 tab ----
 // ---- 板块热度（原「市场」tab 已并入「行情」：领涨/领跌与指数总览同屏）----
 /** 板块行：上游字段名有 changePct（WeStock）与 changePercent（东财）两种，这里都兼容。 */
-interface Sector { code: string; name: string; price?: number; changePct?: number | string; changePercent?: number; mainNetInflow?: string; leader?: string }
-const sectorPct = (s: Sector): number | undefined => {
-  const raw = s.changePct ?? s.changePercent
-  const n = typeof raw === 'string' ? Number(raw) : raw
-  return typeof n === 'number' && Number.isFinite(n) ? n : undefined
-}
-function SectorsPanel() {
-  const [d, setD] = useState<{ gainers: Sector[]; losers: Sector[] }>({ gainers: [], losers: [] })
-  const [loading, setLoading] = useState(false)
-  const load = useCallback(async () => {
-    setLoading(true)
-    try { const r = await apiGet<{ gainers: Sector[]; losers: Sector[] }>('/market'); setD({ gainers: r.gainers ?? [], losers: r.losers ?? [] }) } catch { /* */ } finally { setLoading(false) }
-  }, [])
-  useEffect(() => { if (!d.gainers.length && !d.losers.length) void load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  // 板块用「横向条」而不是纯数字：一眼看出强度排序与量级差。
-  const sectorBar = (sc: Sector, maxAbs: number) => {
-    const pct = sectorPct(sc) ?? 0
-    const w = Math.max(4, (Math.abs(pct) / (maxAbs || 1)) * 100)
-    const c = typeof sectorPct(sc) === 'number' ? colorOf(pct) : V('--dsw-alias-label-tertiary', '#9aa0aa')
-    const inflow = Number(sc.mainNetInflow)
-    const inflowText = Number.isFinite(inflow) && inflow !== 0
-      ? `主力净${inflow > 0 ? '流入' : '流出'} ${Math.abs(inflow) >= 1e8 ? `${(Math.abs(inflow) / 1e8).toFixed(2)}亿` : `${(Math.abs(inflow) / 1e4).toFixed(0)}万`}`
-      : ''
-    return h('div', {
-      key: sc.code,
-      style: { display: 'flex', alignItems: 'center', gap: 8 },
-      title: [sc.name, inflowText, sc.leader ? `龙头 ${sc.leader}` : ''].filter(Boolean).join(' · '),
-    },
-      h('div', {
-        style: { flex: '0 0 92px', fontSize: 11.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-      }, sc.name),
-      h('div', { style: { flex: 1, height: 8, borderRadius: 999, background: `${c}1a`, overflow: 'hidden', minWidth: 0 } },
-        h('div', { style: { width: `${w}%`, height: '100%', background: c, borderRadius: 999 } })),
-      h('span', {
-        style: { flex: '0 0 auto', width: 56, textAlign: 'right', color: c, fontWeight: 600, fontSize: 11, fontVariantNumeric: 'tabular-nums' },
-      }, typeof sectorPct(sc) === 'number' ? pctStr(sectorPct(sc)) : '—'))
-  }
-  const col = (title: string, color: string, list: Sector[], hint: string) => {
-    const maxAbs = Math.max(1, ...list.map((sc) => Math.abs(sectorPct(sc) ?? 0)))
-    return h('div', { style: { minWidth: 0 } },
-      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6, marginBottom: 5 } },
-        h('span', { style: { color, fontSize: 11.5, fontWeight: 700 } }, '● ', title),
-        h('span', { style: { ...S.muted, marginLeft: 'auto', fontSize: 10 } }, hint)),
-      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-        list.length === 0
-          ? h(EmptyState, { icon: h(IconChart, { size: 18 }), text: loading ? '加载中…' : '暂无板块数据' })
-          : list.slice(0, 12).map((sc) => sectorBar(sc, maxAbs))))
-  }
-  const tight = usePanelWidth() < TIGHT_W
-  return h('div', { style: S.group },
-    h('div', { style: S.groupHead },
-      h('div', { style: { ...S.title, marginBottom: 0 } }, '板块热度 · 资金风向'),
-      h('span', { style: { ...S.muted, marginLeft: 'auto', fontSize: 11 } }, loading ? '刷新中…' : '领涨/领跌 · 当日风险'),
-      h('button', { style: { ...S.btn, padding: '2px 8px' }, onClick: () => void load(), disabled: loading }, loading ? '…' : '刷新')),
-    h('div', { style: { padding: 9, display: 'grid', gridTemplateColumns: tight ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '4px 14px' } },
-      col('领涨', UP, d.gainers, '资金在往哪去'),
-      col('领跌 · 今日风险', DOWN, d.losers, '风险集中区')),
-    h('div', { style: { ...S.muted, fontSize: 11, padding: '2px 2px 0' } }, '数据源：东财行业板块（对照 AkShare stock_board_industry_name_em）'))
-}
-
 // ---- 快讯 tab（市场电报 + 按持仓/自选的个股新闻）----
 
 /** Global structured macro; sources are official OECD/Eurostat/ECB/World Bank adapters. */
@@ -4455,7 +4387,7 @@ function PanelBody(props: {
       tab === 'journal' ? h(PersonalHome, { embedded: true, deliver: deliverToChat, navigate: selectTab, useBus, openReminders: () => { setBellOpen(true); void loadReminders() } }) : null,
       tab === 'quotes' && chartFromDossier ? h('button', { style: S.btn, onClick: () => { if (selectTab('dossier', true)) { if (chartOrigin) setDossierTarget({ ...chartOrigin, at: Date.now() }); setChartFromDossier(false) } } }, '← 返回证券档案') : null,
       tab === 'quotes' ? h(QuotesView, {
-        data, quoteBy, loading, mutate, onOpen: props.onOpenAnalysis, onRefresh: () => void loadLive(),
+        data, quoteBy, loading, mutate, onOpen: props.onOpenAnalysis, onRefresh: () => void loadLive(), onNews: () => { selectTab('news') },
         onSelectKline: (code, type) => { setChartFromDossier(false); setFocus({ code, type: type ?? 'stock' }); setKlineTarget(chartTargetFor({ code, type: type ?? 'stock' }, Date.now())) },
         klineTarget,
         onFocusChart: (code, kind) => setFocus({ code, kind }),

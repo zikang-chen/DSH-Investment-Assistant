@@ -22,7 +22,9 @@ import { globalQuoteMeta, type GlobalQuoteMeta } from './metric.js'
 export const GLOBAL_REGIONS = ['us', 'asia', 'europe', 'china', 'commodities'] as const
 export type GlobalRegion = (typeof GLOBAL_REGIONS)[number]
 /** `all` 表示一次返回全部区域。 */
-export type GlobalRegionFilter = GlobalRegion | 'all'
+export type GlobalRegionFilter = GlobalRegion | 'all' | 'overview'
+/** Fixed public basket: no private watchlist, no full-market fan-out. */
+export const GLOBAL_OVERVIEW_SECIDS = ['1.000001', '0.399006', '100.HSI', '100.SPX', '100.NDX', '101.GC00Y', '102.CL00Y', '171.US10Y'] as const
 
 export const GLOBAL_REGION_LABELS: Record<GlobalRegion, string> = {
   us: '美国',
@@ -87,12 +89,13 @@ export const GLOBAL_INDEX_DEFS: readonly GlobalIndexDef[] = [
 export function normalizeGlobalRegion(value: unknown): GlobalRegionFilter | null {
   const raw = typeof value === 'string' ? value.trim().toLowerCase() : ''
   if (!raw) return 'us'
-  if (raw === 'all') return 'all'
+  if (raw === 'all' || raw === 'overview') return raw
   return (GLOBAL_REGIONS as readonly string[]).includes(raw) ? (raw as GlobalRegion) : null
 }
 
 /** 该区域的指数清单（保持清单顺序，便于面板稳定展示）。 */
 export function globalIndicesForRegion(region: GlobalRegionFilter): GlobalIndexDef[] {
+  if (region === 'overview') return GLOBAL_OVERVIEW_SECIDS.map(secid => GLOBAL_INDEX_DEFS.find(def => def.secid === secid)!)
   return region === 'all'
     ? [...GLOBAL_INDEX_DEFS]
     : GLOBAL_INDEX_DEFS.filter((def) => def.region === region)
@@ -364,7 +367,7 @@ export async function fetchGlobalIndices(options: FetchGlobalIndicesOptions = {}
       rows: [],
       cacheHits: 0,
       failed: 0,
-      error: `未知区域：${String(options.region ?? '')}；可选 us/asia/europe/china/all`,
+      error: `未知区域：${String(options.region ?? '')}；可选 overview/us/asia/europe/china/commodities/all`,
     }
   }
 

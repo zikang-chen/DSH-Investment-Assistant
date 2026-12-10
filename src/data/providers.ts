@@ -44,7 +44,7 @@ import {
   type GlobalFinancialRow,
   type GlobalFinancialsResult,
 } from './global-financials.js'
-import { fetchGlobalIndices } from './global-indices.js'
+import { fetchGlobalIndices, normalizeGlobalRegion } from './global-indices.js'
 import { fetchSinaGlobalIndices } from './sina-global-indices.js'
 import { fetchIntraday, fetchTxIntraday } from './intraday.js'
 import { normalizeFundHoldingRows, type NormalizedHolding } from '../fund-analysis.js'
@@ -382,11 +382,9 @@ async function emIndexMain(_args: Record<string, unknown>, ctx: ProviderContext)
  * 这里用一条请求取全部品种，逐行容错。
  */
 async function sinaGlobalIndices(args: Record<string, unknown>, ctx: ProviderContext) {
-  const region = String(args.region ?? 'us')
-  if (!['us', 'asia', 'europe', 'china', 'commodities', 'all'].includes(region)) {
-    throw new Error(`未知区域：${region}`)
-  }
-  const { rows, failed } = await fetchSinaGlobalIndices(region as never, { ...(ctx.signal ? { signal: ctx.signal } : {}) })
+  const region = normalizeGlobalRegion(args.region ?? 'us')
+  if (!region) throw new Error(`未知区域：${String(args.region)}`)
+  const { rows, failed } = await fetchSinaGlobalIndices(region, { ...(ctx.signal ? { signal: ctx.signal } : {}) })
   const report = {
     ok: rows.some((row) => row.price !== null),
     at: new Date().toISOString(),
