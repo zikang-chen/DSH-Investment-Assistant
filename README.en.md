@@ -16,7 +16,10 @@ It installs as a DSH plugin (tools + skills + panel). No separate app, no login 
 | Understand Chinese policy & industrial transmission | Official policy collection, immutable snapshots, version diff, transmission worksheet, execution tracking |
 | See how global events hit China | Fed / US data / tariffs / export controls / commodities / risk-off chains, with explicit "fact vs inference vs narrative" separation |
 | Never get fabricated numbers | Evidence Inbox: create a pending task → you submit → validated → research resumes |
-| Ask "should I buy now?" | Investment Decision Engine: conditional recommendation, **mandatory counter-evidence and invalidation conditions**, review trail |
+| Ask "should I buy now?" | Investment Decision Engine: conditional recommendation, **mandatory counter-evidence and invalidation conditions**, review trail; long-horizon `strategyCheck` gates (moat → shareholder value → per-share value → margin of safety → fit) |
+| Watch a saved thesis | Judgment tracking: extract verifiable conditions (close, PE/PB, ETF premium, reported financials, dated manual evidence); alert only when all hard conditions and the chosen quorum of optional ones are met. It says "go re-check the thesis", never "buy" |
+| China public data, no AKShare needed | Daily A-share turnover, index PE/PB and constituents, TSFin flow vs stock, fiscal expenditure, government bonds, industry constituents, announcement index — each with source, as-of and units; a vendor-reported 0 becomes unknown, never a fake zero |
+| Morning brief | `get_market_brief_data` aggregates public quotes, turnover, breadth, sectors and headlines per block; a failing block is flagged, not faked. Local DOCX→PDF export, no online renderer required |
 | Know your real return | Append-only ledger: FIFO realized/unrealized, TWR, XIRR, multi-currency net worth |
 | Plan compounding | Deterministic calculator: contributions, irregular cashflows, inflation, fees, goal solving |
 | Learn the jargon | Financial learning: 3 explanation levels, measurement rules, common misconceptions, favourites |
@@ -50,7 +53,10 @@ Troubleshooting: [docs/plugin-install.md](docs/plugin-install.md).
 
 - Policy: `policy_collect` `policy_search` `policy_compare` `policy_impact` `policy_execution` `global_to_china_impact`
 - Evidence: `evidence_request_create` `evidence_submit` `evidence_validate` `evidence_research_resume`
-- Judgement: `investment_advice_generate` `investment_advice_review` `investment_evidence_check`
+- Judgement: `investment_advice_generate` `investment_advice_review` `investment_evidence_check` `judgment_tracking`
+- China public data: `list_cn_datasets` `get_cn_dataset` (exchange/macro/official adapters, with AKShare bridge optional)
+- Global: `get_global_quote` `get_global_kline` (incl. USD/CNY, USD/JPY, Nikkei 225 with independent fallback)
+- Brief: `get_market_brief_data`
 - Capital: `capital_transaction_add` `capital_ledger_import_preview` `capital_networth_snapshot` `capital_performance`
 - Wealth: `compound_calculate` `wealth_goal_solve` `wealth_plan_compare`
 - Learning: `financial_concept_explain` `financial_concept_search` `financial_learning_progress`
@@ -58,10 +64,10 @@ Troubleshooting: [docs/plugin-install.md](docs/plugin-install.md).
 ## Tests
 
 ```bash
-npm run test:policy test:evidence test:capital test:wealth test:investment test:learn test:regressions
+npm run test:policy test:evidence test:capital test:wealth test:investment test:learn test:regressions test:cn-datasets test:global-indices test:global-quotes
 ```
 
-All suites are offline and deterministic. Known Windows-only failures: `test:offline` (POSIX fake CLI) and `test:personal` (POSIX file mode).
+Offline suites are deterministic. The "China public datasets" suite (`scripts/test_cn_public_datasets.ts`) does live structural checks and **skips** (never fakes a pass) when the network is unavailable. Known Windows-only failures: `test:offline` (POSIX fake CLI) and `test:personal` (POSIX file mode).
 
 ## Privacy
 
