@@ -115,7 +115,7 @@ export function frequencyLabel(frequency: string | null | undefined): string {
 export function providerLabel(provider: string | null | undefined): string {
   const text = provider == null ? '' : String(provider).trim()
   if (!text) return '未接入（无可用来源）'
-  const known: Record<string, string> = { akshare: 'AKShare', baostock: 'BaoStock' }
+  const known: Record<string, string> = { akshare: 'AKShare', baostock: 'BaoStock', 'public-market': '市场公开源', 'public-macro': '官方宏观源', 'public-notices': '公告公开源' }
   return known[text.toLowerCase()] ?? text
 }
 
@@ -235,20 +235,20 @@ export function isStale(asOf: string | null | undefined, frequency: string | nul
 // ---- status ---------------------------------------------------------------
 
 export function deriveStatus(
-  meta: Pick<CnDatasetMeta, 'available' | 'frequency' | 'reason'>,
+  meta: Pick<CnDatasetMeta, 'available' | 'frequency' | 'reason'> & Partial<Pick<CnDatasetMeta, 'provider'>>,
   bridge: BridgeHealth | undefined,
   outcome: TestOutcome | null | undefined,
   options: StaleOptions = {},
 ): DatasetStatus {
   if (meta.available === false) return 'unavailable'
-  if (bridge && bridge.ok === false) return 'needs_config'
+  if (bridge && bridge.ok === false && !meta.provider?.startsWith('public-')) return 'needs_config'
   if (!outcome) return 'untested'
-  if (!outcome.ok) return 'unavailable'
+  if (!outcome.ok || outcome.rowCount === 0) return 'unavailable'
   return isStale(outcome.asOf, meta.frequency, options) ? 'stale' : 'verified'
 }
 
 export function statusReason(
-  meta: Pick<CnDatasetMeta, 'available' | 'frequency' | 'reason'>,
+  meta: Pick<CnDatasetMeta, 'available' | 'frequency' | 'reason'> & Partial<Pick<CnDatasetMeta, 'provider'>>,
   bridge: BridgeHealth | undefined,
   outcome: TestOutcome | null | undefined,
   options: StaleOptions = {},
@@ -257,7 +257,7 @@ export function statusReason(
   switch (status) {
     case 'unavailable':
       if (meta.available === false) return (meta.reason ?? '').trim() || '该数据集未接入（暂无可用免费来源）'
-      return (outcome?.error ?? '').trim() || '测试失败：未返回有效数据'
+      return (outcome?.error ?? '').trim() || (outcome?.ok ? '请求成功，所选范围无记录' : '测试失败：未返回有效数据')
     case 'needs_config':
       return (bridge?.error ?? '').trim()
         ? `桥接不可用：${bridge!.error}`

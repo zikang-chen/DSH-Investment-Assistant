@@ -14,6 +14,11 @@
 import { httpGetJson } from './http.js'
 import { globalQuoteMeta, type GlobalQuoteMeta } from './metric.js'
 import {
+  exactSpotFx, exactSpotFxAlias, fetchSinaExactText, NIKKEI_INSTRUMENT, NIKKEI_SECID,
+  parseSinaExactDaily, parseSinaSpotFxQuote, sinaExactDailyUrl, sinaSpotFxQuoteUrl,
+  SINA_NIKKEI_DAILY_SOURCE, SINA_SPOT_FX_SOURCE, spotFxQuoteMeta, type SpotFxInstrument,
+} from './exact-global-instruments.js'
+import {
   fetchSinaFuturesKline, sinaFuturesInstrument,
   type FuturesInstrument, type FuturesKlineDiagnostics,
 } from './sina-global-futures.js'
@@ -35,7 +40,7 @@ export function isValidSecid(value: unknown): value is string {
 export function normalizeSecid(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
-  return SECID_RE.test(trimmed) ? trimmed : null
+  return exactSpotFxAlias(trimmed)?.secid ?? (trimmed.toUpperCase() === NIKKEI_SECID ? NIKKEI_SECID : SECID_RE.test(trimmed) ? trimmed : null)
 }
 
 function num(value: unknown): number | null {
@@ -77,7 +82,10 @@ export interface GlobalQuote {
   /** 实际请求完成时间；纯解析为 null，缓存不刷新此时间。 */
   fetchedAt: string | null
   meta: GlobalQuoteMeta
-  source: 'eastmoney-push2'
+  source: 'eastmoney-push2' | typeof SINA_SPOT_FX_SOURCE
+  instrument?: SpotFxInstrument
+  /** Source fields (never used to supply missing normalized values). */
+  raw?: Record<string, unknown>
 }
 
 export interface GlobalQuoteResult {
@@ -95,17 +103,20 @@ export function parseGlobalQuote(secid: string, payload: unknown, timing: { now?
   const d = data as Record<string, unknown>
   // The first dot separates the market; later dots belong to the ticker (e.g. BRK.B).
   const [, market, requestedCode] = SECID_RE.exec(secid.trim())!
+  const pair = exactSpotFx(secid)
   if ((str(d.f57) && String(d.f57).toUpperCase() !== requestedCode!.toUpperCase()) ||
-      (d.f107 !== undefined && String(d.f107) !== market)) return { ok: false, secid, error: '行情响应品种与请求不一致' }
+      (d.f107 !== undefined && String(d.f107) !== market) ||
+      (pair && (!pair.eastmoney || !str(d.f57) || String(d.f107) !== market))) return { ok: false, secid, error: '行情响应品种与请求不一致' }
   const price = num(d.f43)
-  // A quote with no price at all is not "zero"; treat as missing.
-  if (price === null) return { ok: false, secid, error: '行情源未返回最新价' }
+  // A quote with no price at all is not "zero"; an FX spot price must be positive.
+  if (price === null || (pair && price <= 0)) return { ok: false, secid, error: '行情源未返回最新价' }
   const asOf = globalQuoteTime(d.f86)
   const fetchedAt = timing.fetchedAt ?? null
   const quote: GlobalQuote = {
     secid,
     code: str(d.f57),
-    name: str(d.f58),
+    name: pair?.name ?? str(d.f58),
+    ...(pair ? { instrument: pair, raw: { sourceSymbol: secid, fields: d } } : {}),
     price,
     change: num(d.f169),
     changePct: num(d.f170),
@@ -115,7 +126,7 @@ export function parseGlobalQuote(secid: string, payload: unknown, timing: { now?
     open: num(d.f46),
     asOf,
     fetchedAt,
-    meta: globalQuoteMeta(secid, asOf, fetchedAt, timing.now),
+    meta: pair ? spotFxQuoteMeta(pair, asOf, fetchedAt, timing.now, 'eastmoney-push2') : globalQuoteMeta(secid, asOf, fetchedAt, timing.now),
     source: 'eastmoney-push2',
   }
   return { ok: true, secid, quote }
@@ -135,9 +146,11 @@ export interface GlobalKlineResult {
   name?: string
   bars: GlobalBar[]
   error?: string
-  source: 'eastmoney-push2' | 'tencent-kline' | 'sina-global-futures'
-  /** 新浪 GC 是 CFD，不是所请求的 COMEX 交易所合约。 */
+  source: 'eastmoney-push2' | 'tencent-kline' | 'sina-global-futures' | typeof SINA_SPOT_FX_SOURCE | typeof SINA_NIKKEI_DAILY_SOURCE
+  /** Exact source identity for spot FX/Nikkei, or a separately requested proxy for COMEX. */
   instrument?: FuturesInstrument
+  exactInstrument?: SpotFxInstrument | typeof NIKKEI_INSTRUMENT
+  sourceUrl?: string
   /** 东财失败、但用户尚未显式选择代理走势时供 UI 展示入口；不会自动取代理数据。 */
   availableProxy?: FuturesInstrument
   warnings?: string[]
@@ -223,8 +236,13 @@ export function parseGlobalKline(secid: string, payload: unknown): GlobalKlineRe
   const d = data as Record<string, unknown>
   // The first dot separates the market; later dots belong to the ticker (e.g. BRK.B).
   const [, market, requestedCode] = SECID_RE.exec(secid.trim())!
+  const pair = exactSpotFx(secid)
+  const index = secid === NIKKEI_SECID ? NIKKEI_INSTRUMENT : undefined
   if ((str(d.code) && String(d.code).toUpperCase() !== requestedCode!.toUpperCase()) ||
-      (d.market !== undefined && String(d.market) !== market)) return { ok: false, secid, bars: [], error: 'K线响应品种与请求不一致', source }
+      (d.market !== undefined && String(d.market) !== market) ||
+      ((pair || index) && (!str(d.code) || String(d.market) !== market)) || (pair && !pair.eastmoney)) {
+    return { ok: false, secid, bars: [], error: 'K线响应品种与请求不一致', source }
+  }
   const rawLines = Array.isArray(d.klines) ? d.klines : []
   const bars: GlobalBar[] = []
   for (const line of rawLines) {
@@ -234,16 +252,22 @@ export function parseGlobalKline(secid: string, payload: unknown): GlobalKlineRe
     const date = parts[0]!.trim()
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
     const open = num(parts[1]), close = num(parts[2]), high = num(parts[3]), low = num(parts[4]), volume = num(parts[5])
-    if (open === null || close === null || high === null || low === null || volume === null ||
-        Math.min(open, close, high, low) <= 0 || volume < 0 || high < Math.max(open, close) || low > Math.min(open, close)) continue
-    bars.push({ date, open, high, low, close, volume })
+    if (open === null || close === null || high === null || low === null ||
+        ((!pair && !index) && (volume === null || volume < 0)) ||
+        Math.min(open, close, high, low) <= 0 || high < Math.max(open, close) || low > Math.min(open, close)) continue
+    bars.push({ date, open, high, low, close, volume: pair || (index && (volume === null || volume <= 0)) ? null : volume })
   }
-  return { ok: true, secid, code: str(d.code), name: str(d.name), bars, source }
+  const exactInstrument = pair ?? index
+  return {
+    ok: true, secid, code: str(d.code), name: exactInstrument?.name ?? str(d.name), bars, source,
+    ...(exactInstrument ? { exactInstrument, sourceUrl: globalKlineUrl(secid, bars.length) } : {}),
+    ...(pair ? { warnings: ['即期外汇没有集中成交量；源缺失/占位量不视为零成交。'] } : {}),
+  }
 }
 
 export interface GlobalQuoteFetchOptions {
   fetchJson?: (url: string, init?: { signal?: AbortSignal; timeoutMs?: number }) => Promise<unknown>
-  /** 注入口径为文本的源（新浪期货 JSONP）；缺省走真实网络。 */
+  /** 注入新浪文本/JSONP 源；缺省走真实网络。 */
   fetchText?: (url: string, signal?: AbortSignal) => Promise<string>
   /** 默认 false；显式允许在东财失败后查看非等价的新浪黄金 CFD 参考走势。 */
   allowProxyFallback?: boolean
@@ -267,17 +291,43 @@ export async function fetchGlobalQuote(secidInput: unknown, options: GlobalQuote
   const hit = cache.get(secid)
   if (hit && now() >= hit.at && now() - hit.at < GLOBAL_QUOTE_CACHE_TTL_MS) {
     const quote = hit.value.quote
-    return quote ? { ...hit.value, quote: { ...quote, meta: globalQuoteMeta(secid, quote.asOf, quote.fetchedAt, now()) } } : hit.value
+    return quote ? { ...hit.value, quote: { ...quote, meta: quote.instrument
+      ? spotFxQuoteMeta(quote.instrument, quote.asOf, quote.fetchedAt, now(), quote.source)
+      : globalQuoteMeta(secid, quote.asOf, quote.fetchedAt, now(), quote.source) } } : hit.value
   }
   const fetchJson = options.fetchJson ?? defaultFetchJson
+  const pair = exactSpotFx(secid)
+  let emError: string | undefined
   try {
-    const payload = await fetchJson(globalQuoteUrl(secid), { signal: options.signal })
+    options.signal?.throwIfAborted()
+    if (!pair || pair.eastmoney) {
+      const payload = await fetchJson(globalQuoteUrl(secid), { signal: options.signal })
+      options.signal?.throwIfAborted()
+      const completedAt = now()
+      const result = parseGlobalQuote(secid, payload, { now: completedAt, fetchedAt: new Date(completedAt).toISOString() })
+      if (result.ok) {
+        cache.set(secid, { at: completedAt, value: result })
+        return result
+      }
+      emError = result.error
+    }
+  } catch (err) {
+    emError = err instanceof Error ? err.message : String(err)
+  }
+  if (!pair || options.signal?.aborted) return { ok: false, secid, error: emError }
+  try {
+    const raw = await (options.fetchText ?? fetchSinaExactText)(sinaSpotFxQuoteUrl(pair), options.signal)
+    options.signal?.throwIfAborted()
+    const fields = parseSinaSpotFxQuote(pair, raw)
     const completedAt = now()
-    const result = parseGlobalQuote(secid, payload, { now: completedAt, fetchedAt: new Date(completedAt).toISOString() })
-    if (result.ok) cache.set(secid, { at: completedAt, value: result })
+    const fetchedAt = new Date(completedAt).toISOString()
+    const quote: GlobalQuote = { secid, code: pair.code, ...fields, instrument: pair, source: SINA_SPOT_FX_SOURCE, fetchedAt,
+      meta: spotFxQuoteMeta(pair, fields.asOf, fetchedAt, completedAt, SINA_SPOT_FX_SOURCE) }
+    const result = { ok: true, secid, quote }
+    cache.set(secid, { at: completedAt, value: result })
     return result
   } catch (err) {
-    return { ok: false, secid, error: err instanceof Error ? err.message : String(err) }
+    return { ok: false, secid, error: `${emError ? `东财不可用（${emError}）；` : ''}新浪即期报价不可用：${err instanceof Error ? err.message : String(err)}` }
   }
 }
 
@@ -288,16 +338,39 @@ export async function fetchGlobalKline(secidInput: unknown, limit: unknown = GLO
   throwIfAborted()
   const count = clampGlobalKlineBars(limit)
   const fetchJson = options.fetchJson ?? defaultFetchJson
+  const pair = exactSpotFx(secid)
   let emError = ''
-  try {
-    const payload = await fetchJson(globalKlineUrl(secid, count), { signal: options.signal })
-    throwIfAborted()
-    const parsed = parseGlobalKline(secid, payload)
-    if (parsed.ok && parsed.bars.length) return { ...parsed, bars: parsed.bars.slice(-count) }
-    emError = parsed.error ?? '东财未返回日K'
-  } catch (err) {
-    throwIfAborted()
-    emError = err instanceof Error ? err.message : String(err)
+  if (!pair || pair.eastmoney) {
+    try {
+      const url = globalKlineUrl(secid, count)
+      const payload = await fetchJson(url, { signal: options.signal })
+      throwIfAborted()
+      const parsed = parseGlobalKline(secid, payload)
+      if (parsed.ok && parsed.bars.length) return { ...parsed, ...(parsed.exactInstrument ? { sourceUrl: url } : {}), bars: parsed.bars.slice(-count) }
+      emError = parsed.error ?? '东财未返回日K'
+    } catch (err) {
+      throwIfAborted()
+      emError = err instanceof Error ? err.message : String(err)
+    }
+  }
+  if (pair || secid === NIKKEI_SECID) {
+    const exactInstrument = pair ?? NIKKEI_INSTRUMENT
+    const source = pair ? SINA_SPOT_FX_SOURCE : SINA_NIKKEI_DAILY_SOURCE
+    const sourceUrl = sinaExactDailyUrl(secid, count)
+    try {
+      throwIfAborted()
+      const text = await (options.fetchText ?? fetchSinaExactText)(sourceUrl, options.signal)
+      throwIfAborted()
+      const bars = parseSinaExactDaily(secid, text).slice(-count)
+      return { ok: true, secid, code: exactInstrument.code, name: exactInstrument.name, exactInstrument, bars, source, sourceUrl,
+        warnings: [pair
+          ? '即期外汇，没有集中成交量。日K按新浪源日界；末根可能只到上一交易日。'
+          : '同一现金指数日经225（新浪 NKY）；末根可能盘中未收，源成交量为零/缺失时不当作零成交，量单位未核。'] }
+    } catch (err) {
+      throwIfAborted()
+      return { ok: false, secid, exactInstrument, bars: [], source, sourceUrl,
+        error: `${emError ? `东财日K不可用（${emError}）；` : ''}新浪${exactInstrument.name}日K不可用：${err instanceof Error ? err.message : String(err)}` }
+    }
   }
   // 东财源故障才尝试等价腾讯指数备源；调用方取消不得继续启动后续网络请求。
   throwIfAborted()

@@ -12,6 +12,7 @@
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { publicCnDataset, publicCnMetadata, type PublicDatasetReply } from './cn-public-catalog.js'
 
 export interface CnDatasetMeta {
   dataset: string
@@ -46,7 +47,7 @@ export interface CnDatasetResult {
   cached?: boolean
 }
 
-type Runner = (args: string[]) => Promise<string>
+type Runner = (args: string[], signal?: AbortSignal) => Promise<string>
 
 const BRIDGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../scripts/fin_cn_datasets.py')
 const PYTHON = process.env.DSH_PYTHON_BIN || process.env.PYTHON || 'python'
@@ -57,13 +58,14 @@ const META_TTL_MS = 60 * 60_000
 const cache = new Map<string, { at: number; value: CnDatasetResult }>()
 let metaCache: { at: number; value: CnDatasetMeta[] } | undefined
 
-export function defaultRunner(args: string[]): Promise<string> {
+export function defaultRunner(args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       PYTHON,
       [BRIDGE, ...args],
       {
         timeout: CN_DATASET_TIMEOUT_MS,
+        signal,
         maxBuffer: 16 * 1024 * 1024,
         env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
         windowsHide: true,
@@ -136,13 +138,20 @@ export function normalizeCnDataset(payload: unknown, fetchedAt = new Date().toIS
 }
 
 export async function listCnDatasets(options: { runner?: Runner; force?: boolean } = {}): Promise<CnDatasetMeta[]> {
-  if (!options.force && metaCache && Date.now() - metaCache.at < META_TTL_MS) return metaCache.value
-  const runner = options.runner ?? defaultRunner
-  const out = await runner(['--list'])
-  const parsed = parseJsonLine(out) as { datasets?: Record<string, unknown>[] }
-  const list = (parsed.datasets ?? []).map(snakeToCamel)
-  metaCache = { at: Date.now(), value: list }
-  return list
+  if (!options.runner && !options.force && metaCache && Date.now() - metaCache.at < META_TTL_MS) return metaCache.value
+  const native = publicCnMetadata()
+  try {
+    const parsed = parseJsonLine(await (options.runner ?? defaultRunner)(['--list'])) as { datasets?: Record<string, unknown>[] }
+    if (!Array.isArray(parsed.datasets)) throw new Error('旧数据集注册表无法解析')
+    const byId = new Map(parsed.datasets.map(snakeToCamel).map(meta => [meta.dataset, meta]))
+    for (const meta of native) byId.set(meta.dataset, meta)
+    const list = [...byId.values()]
+    if (!options.runner) metaCache = { at: Date.now(), value: list }
+    return list
+  } catch {
+    // Python 解释器/依赖故障不能隐藏独立的公共 HTTPS 适配器；bridge 单独报告故障。
+    return native
+  }
 }
 
 export interface FetchCnOptions {
@@ -151,6 +160,16 @@ export interface FetchCnOptions {
   runner?: Runner
   cache?: boolean
   now?: () => number
+  signal?: AbortSignal
+  /** Test seam for independent public adapters. */
+  publicReader?: typeof readPublicDataset
+}
+
+type NativeSpec = NonNullable<ReturnType<typeof publicCnDataset>>
+async function readPublicDataset(meta: NativeSpec, params: Record<string, string>, limit: number, signal: AbortSignal): Promise<PublicDatasetReply> {
+  if (meta.group === 'macro') return (await import('./cn-macro-public.js')).fetchCnMacroPublic(meta.dataset, params, limit, signal)
+  if (meta.group === 'market') return (await import('./cn-market-public.js')).fetchCnMarketPublic(meta.dataset, params, limit, signal)
+  return (await import('./cn-notices.js')).fetchCnNotices(params, limit, signal)
 }
 
 function indexDay(value: unknown): string | null {
@@ -184,6 +203,11 @@ function checkIndexWindow(result: CnDatasetResult, start: string | null, end: st
 }
 
 export async function fetchCnDataset(dataset: string, options: FetchCnOptions = {}): Promise<CnDatasetResult> {
+  const params = options.params ?? {}
+  if (!params || typeof params !== 'object' || Array.isArray(params) || Object.entries(params).some(([k, v]) => !/^[a-z][a-z0-9_]{0,40}$/i.test(k) || (typeof v !== 'string' && (typeof v !== 'number' || !Number.isFinite(v))) || String(v).length > 300)) {
+    return { ok: false, dataset, error: 'params 必须是字段值为短字符串或有限数字的 JSON 对象' }
+  }
+  if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 1000)) return { ok: false, dataset, error: 'limit 必须为 1–1000 的整数' }
   let start: string | null = null
   let end: string | null = null
   if (dataset === 'CN_INDEX_DAILY') {
@@ -196,7 +220,7 @@ export async function fetchCnDataset(dataset: string, options: FetchCnOptions = 
     }
     if (start && end && start > end) return { ok: false, dataset, error: '请求日期范围无效：start_date 晚于 end_date' }
   }
-  const key = `${dataset}|${JSON.stringify(options.params ?? {})}|${options.limit ?? 0}`
+  const key = `${dataset}|${JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)))}|${options.limit ?? 0}`
   const now = options.now ?? Date.now
   if (options.cache !== false) {
     const hit = cache.get(key)
@@ -207,10 +231,20 @@ export async function fetchCnDataset(dataset: string, options: FetchCnOptions = 
   if (options.params && Object.keys(options.params).length) args.push('--params', JSON.stringify(options.params))
   if (options.limit) args.push('--limit', String(options.limit))
   let result: CnDatasetResult
+  const meta = publicCnDataset(dataset)
   try {
-    const out = await runner(args)
-    result = normalizeCnDataset(parseJsonLine(out))
-    if (dataset === 'CN_INDEX_DAILY') result = checkIndexWindow(result, start, end)
+    if (meta) {
+      const stringParams = Object.fromEntries(Object.entries(params).map(([k,v]) => [k, String(v)]))
+      const deadline = AbortSignal.timeout(30_000)
+      const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
+      const data = await (options.publicReader ?? readPublicDataset)(meta, stringParams, options.limit ?? 10, signal)
+      if (!Array.isArray(data.rows) || !data.source || !data.source_url || (data.as_of !== null && typeof data.as_of !== 'string')) throw new Error('公共数据缺少来源或统计期')
+      result = normalizeCnDataset({ ...data, ok: true, dataset, provider: meta.provider, unit: data.unit ?? meta.unit, period_field: data.period_field ?? meta.periodField }, new Date(now()).toISOString())
+    } else {
+      const out = await runner(args, options.signal)
+      result = normalizeCnDataset(parseJsonLine(out))
+      if (dataset === 'CN_INDEX_DAILY') result = checkIndexWindow(result, start, end)
+    }
   } catch (err) {
     result = { ok: false, dataset, error: err instanceof Error ? err.message : String(err) }
   }

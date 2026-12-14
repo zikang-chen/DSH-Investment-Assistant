@@ -18,6 +18,7 @@
  * anti-bot circumvention. Sites whose terms are unclear ship disabled.
  */
 import type { PolicySource } from './types.js'
+import { GOV_POLICY_LIST, MIIT_POLICY_LIST, NDRC_POLICY_LIST } from './public-lists.js'
 
 const NBS_NOTE = '国家统计局数据发布；2026-11-16 实测 rss.xml 返回完整条目（含 pubDate），优先走官方 feed。'
 
@@ -52,13 +53,12 @@ export const DEFAULT_POLICY_SOURCES: PolicySource[] = [
     hosts: ['www.gov.cn', 'gov.cn'],
     sourceClass: 'official',
     issuer: '国务院',
-    // 实测：政策列表由脚本异步加载，HTML 里只有页脚链接；静态抓取拿不到条目。
-    kind: 'manual',
-    url: 'https://www.gov.cn/zhengce/zuixin/',
-    docType: 'state-council-doc',
+    kind: 'list',
+    url: GOV_POLICY_LIST,
+    docType: 'other',
     enabled: false,
     minIntervalSec: 5,
-    note: '列表由脚本渲染（HTML 中无政策链接）。请在浏览器打开该页，复制具体政策链接用 policy_import 导入；若有官方 feed 可在 policy.sources 里配 kind: rss。',
+    note: '2026-12-14 实测：优先使用政策频道公开 HTML 的「最新政策」栏；需要更多时读取官方最新政策页明示的公开 JSON。只收同站政策原文，非全站覆盖。可指定来源手动采集，默认不扩展后台采集范围。',
   },
   {
     id: 'ndrc-policy',
@@ -66,12 +66,12 @@ export const DEFAULT_POLICY_SOURCES: PolicySource[] = [
     hosts: ['www.ndrc.gov.cn', 'ndrc.gov.cn'],
     sourceClass: 'official',
     issuer: '国家发展改革委',
-    kind: 'manual',
-    url: 'https://www.ndrc.gov.cn/xxgk/zcfb/',
+    kind: 'list',
+    url: NDRC_POLICY_LIST,
     docType: 'ministry-doc',
     enabled: false,
     minIntervalSec: 5,
-    note: '站点的 rss.xml 存在但为空（仅 channel 无 item），列表页由脚本渲染；改用 policy_import 导入链接。',
+    note: '2026-12-14 实测：政策发布入口明确指向发改委令公开 HTML 列表，可按页读取；只覆盖该栏目，不包含全部通知及解读。可指定来源手动采集，默认不扩展后台采集范围。',
   },
   {
     id: 'miit-policy',
@@ -79,12 +79,12 @@ export const DEFAULT_POLICY_SOURCES: PolicySource[] = [
     hosts: ['www.miit.gov.cn', 'miit.gov.cn'],
     sourceClass: 'official',
     issuer: '工业和信息化部',
-    kind: 'manual',
-    url: 'https://www.miit.gov.cn/zwgk/zcwj/index.html',
-    docType: 'industry-plan',
+    kind: 'list',
+    url: MIIT_POLICY_LIST,
+    docType: 'ministry-doc',
     enabled: false,
     minIntervalSec: 5,
-    note: '返回的是脚本外壳（约 2KB），没有可解析的条目列表；改用 policy_import。',
+    note: '2026-12-14 实测：使用政务公开首页公开 HTML 的政策文件链接，不访问需要脚本加载的列表；仅覆盖首页可见文件，无历史翻页。可指定来源手动采集，默认不扩展后台采集范围。',
   },
   {
     id: 'sse-rules',

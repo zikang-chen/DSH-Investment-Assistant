@@ -165,12 +165,12 @@ export function CnDatasetsPanel({ get, active }: CnDatasetsPanelProps) {
       <PageHeader
         title="中国免费数据集"
         eyebrow="CN DATASETS"
-        description="浏览 AKShare 数据集与连接状态，点击「测试」获取一条数据。"
+        description="公开数据与可选桥接源。点击「测试」查看样本及数据时点。"
         actions={<Button disabled={loading} onClick={() => void load()}>{loading ? '刷新中…' : '刷新目录'}</Button>}
       />
 
       <div className="fia-cn-datasets__bridge" data-tone={health.tone} role="status" aria-label="桥接健康">
-        <StatusBadge tone={health.tone}>桥接健康 · {health.label}</StatusBadge>
+        <StatusBadge tone={health.tone}>AKShare 桥 · {health.label}</StatusBadge>
         <span className="fia-cn-datasets__bridge-detail">{health.detail}</span>
       </div>
 

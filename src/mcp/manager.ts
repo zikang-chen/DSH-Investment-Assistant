@@ -69,10 +69,11 @@ export function registerMcpSources(ctx: Context, sources: McpSource[], dataDir: 
         handles.push({ dispose: () => fiber.dispose() })
         base.state = 'ready'
       } else {
-        const disposers = await registerCliSource(ctx, source, token)
-        handles.push({ dispose: () => disposers.forEach((d) => d()) })
-        base.state = token ? 'ready' : 'no-token'
-        if (!token) base.detail = noTokenNote
+        const status = await registerCliSource(ctx, source, token)
+        handles.push({ dispose: () => status.disposers.forEach((d) => d()) })
+        base.tokenPresent = status.authenticated
+        base.state = status.authenticated ? 'ready' : 'no-token'
+        if (!status.authenticated) base.detail = noTokenNote
       }
     } catch (err) {
       base.state = 'error'
@@ -124,43 +125,54 @@ export function registerMcpSources(ctx: Context, sources: McpSource[], dataDir: 
  * Bridge a CLI that follows the `<command> mcp list|schema|call` convention
  * (e.g. yingmi-skill-cli) as three passthrough tools; returns their disposers.
  */
-async function registerCliSource(ctx: Context, source: McpSource, token: string | undefined): Promise<Array<() => void>> {
+async function registerCliSource(ctx: Context, source: McpSource, token: string | undefined): Promise<{ disposers: Array<() => void>; authenticated: boolean }> {
   const command = source.command || 'yingmi-skill-cli'
   const baseArgs = source.args ?? []
 
-  const exec = async (args: string[]): Promise<JsonValue> => {
-    const { stdout } = await run(command, [...baseArgs, ...args], { timeout: MCP_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
-    const text = stdout.trim()
-    try { return JSON.parse(text) as JsonValue } catch { return text }
-  }
-
-  // Best-effort init so `mcp call` has a usable apiKey (CLI reads its own config file).
-  if (token) {
+  const exec = async (args: string[], timeout = MCP_TIMEOUT_MS): Promise<JsonValue> => {
     try {
-      const status = await exec(['init', 'status']) as { hasApiKey?: boolean }
-      if (!status?.hasApiKey) await exec(['init', 'setup', '--api-key', token])
+      const { stdout } = await run(command, [...baseArgs, ...args], { timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true })
+      const text = stdout.trim()
+      try { return JSON.parse(text) as JsonValue } catch { return text }
     } catch (err) {
-      throw new Error(`CLI 初始化失败：${err instanceof Error ? err.message : String(err)}`)
+      // execFile errors may include the full argv (including credentials or user input).
+      const { code, killed } = err as NodeJS.ErrnoException & { killed?: boolean }
+      if (code === 'ENOENT') throw new Error('找不到已配置的 CLI 可执行文件，请检查安装与路径；市场简报可改用公开数据')
+      if (code === 'EACCES') throw new Error('配置的 CLI 文件无法执行，请检查安装权限')
+      if (killed) throw new Error('CLI 调用超时')
+      throw new Error('CLI 未成功返回，请检查登录状态、版本或来源配置')
     }
   }
-
+  const probe = async () => {
+    const status = await exec(['init', 'status'], 5_000)
+    if (!status || typeof status !== 'object' || Array.isArray(status) || typeof status.hasApiKey !== 'boolean') throw new Error('CLI 状态返回不兼容，未将数据源标记为就绪')
+    return status.hasApiKey
+  }
+  let authenticated = await probe()
+  if (token && !authenticated) {
+    await exec(['init', 'setup', '--api-key', token], 12_000)
+    authenticated = await probe()
+  }
+  const safeCall = async (args: string[], timeout?: number): Promise<JsonValue> => {
+    try { return await exec(args, timeout) } catch (err) { return { ok: false, error: (err as Error).message } }
+  }
   const text = (body: string) => [{ type: 'text' as const, text: body }]
   const jsonOut = { schema: { type: 'json' as const }, render: (_a: unknown, v: unknown) => text(JSON.stringify(v, null, 2)) }
 
-  return [
+  const disposers = [
     ctx.tools.register(defineTool({
       name: `${source.name}_list`,
       description: `${source.label || source.name}：列出全部原子金融能力（工具摘要）。先用它发现工具，再用 ${source.name}_schema / ${source.name}_call。`,
       parameters: {},
       output: jsonOut,
-      async execute() { return exec(['mcp', 'list']) },
+      async execute() { return safeCall(['mcp', 'list'], 12_000) },
     })),
     ctx.tools.register(defineTool({
       name: `${source.name}_schema`,
       description: `${source.label || source.name}：查看某个能力的完整输入 Schema（调用前确认字段）。`,
       parameters: { tool: { type: 'string', required: true, description: '工具名，来自 *_list' } },
       output: jsonOut,
-      async execute(args) { return exec(['mcp', 'schema', String(args.tool)]) },
+      async execute(args) { return safeCall(['mcp', 'schema', String(args.tool)], 12_000) },
     })),
     ctx.tools.register(defineTool({
       name: `${source.name}_call`,
@@ -173,8 +185,9 @@ async function registerCliSource(ctx: Context, source: McpSource, token: string 
       async execute(args) {
         const callArgs = ['mcp', 'call', String(args.tool)]
         if (args.input) callArgs.push('--input', String(args.input))
-        return exec(callArgs)
+        return safeCall(callArgs)
       },
     })),
   ]
+  return { disposers, authenticated }
 }

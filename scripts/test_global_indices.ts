@@ -117,19 +117,19 @@ try {
   })
 
   check('指数 secid 按区域映射齐全且不重复', () => {
-    assert.equal(GLOBAL_INDEX_DEFS.length, 24)
+    assert.equal(GLOBAL_INDEX_DEFS.length, 26)
     const expected: Record<string, string[]> = {
       us: ['100.SPX', '100.DJIA', '100.NDX', '100.TSX'],
       asia: ['100.HSI', '124.HSTECH', '100.N225', '100.KS11', '100.SENSEX', '100.AS51'],
       europe: ['100.SX5E', '100.FTSE', '100.GDAXI', '100.FCHI'],
       china: ['1.000001', '0.399001', '0.399006'],
-      commodities: ['101.GC00Y', '101.SI00Y', '101.HG00Y', '102.CL00Y', '112.B00Y', '171.US10Y', '100.UDI'],
+      commodities: ['101.GC00Y', '101.SI00Y', '101.HG00Y', '102.CL00Y', '112.B00Y', '171.US10Y', '100.UDI', '119.USDCNY', '119.USDJPY'],
     }
     for (const region of GLOBAL_REGIONS) {
       assert.deepEqual(globalIndicesForRegion(region).map((d) => d.secid), expected[region])
     }
-    assert.equal(new Set(GLOBAL_INDEX_DEFS.map((d) => d.secid)).size, 24)
-    assert.equal(globalIndicesForRegion('all').length, 24)
+    assert.equal(new Set(GLOBAL_INDEX_DEFS.map((d) => d.secid)).size, 26)
+    assert.equal(globalIndicesForRegion('all').length, 26)
     // 常用名/短代码映射（允许源侧 f58 覆盖 name，但清单本身要稳定可读）
     assert.equal(defOf('100.SPX').name, '标普500')
     assert.equal(defOf('100.HSI').region, 'asia')
@@ -236,13 +236,17 @@ try {
     }
   })
 
-  await checkAsync('region=all 返回全部 24 行；空 region 默认美国', async () => {
+  await checkAsync('region=all 返回全部 26 行（FX 在离线夹具中如实失败）；空 region 默认美国', async () => {
     clearGlobalIndicesCache()
     const all = fixtureFetch()
     const report = await fetchGlobalIndices({ region: 'all', fetchJson: all.fetchJson, now: () => CLOCK, cache: false })
-    assert.equal(report.rows.length, 24)
+    assert.equal(report.rows.length, 26)
     assert.deepEqual(report.rows.map((r) => r.secid), GLOBAL_INDEX_DEFS.map((d) => d.secid))
     assert.equal(new Set(report.rows.map((r) => r.region)).size, 5)
+    // 现货外汇走独立源（默认网络被禁），离线夹具下应显式报错而不是伪造点位。
+    for (const fx of report.rows.filter((r) => r.secid === '119.USDCNY' || r.secid === '119.USDJPY')) {
+      assert.equal(fx.price, null); assert.ok(fx.error)
+    }
     clearGlobalIndicesCache()
     const us = fixtureFetch()
     const defaulted = await fetchGlobalIndices({ fetchJson: us.fetchJson, now: () => CLOCK, cache: false })
@@ -363,7 +367,7 @@ try {
       return emPayload({ f43: 1000 + GLOBAL_INDEX_DEFS.indexOf(def) })
     }
     const report = await fetchGlobalIndices({ region: 'all', fetchJson, now: () => CLOCK, cache: false })
-    assert.equal(report.rows.length, 24)
+    assert.equal(report.rows.length, 26)
     assert.ok(maxActive <= GLOBAL_INDICES_CONCURRENCY, `maxActive=${maxActive}`)
     assert.ok(maxActive >= 2, `应至少有 2 路并发，实际 ${maxActive}`)
   })

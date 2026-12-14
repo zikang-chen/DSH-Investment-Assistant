@@ -15,6 +15,8 @@
 
 import { httpGetJson } from './http.js'
 import { globalQuoteMeta, type GlobalQuoteMeta } from './metric.js'
+import { exactSpotFx, SPOT_FX_INSTRUMENTS, spotFxQuoteMeta } from './exact-global-instruments.js'
+import { fetchGlobalQuote } from './global-quotes.js'
 
 // ---------------------------------------------------------------- 区域与指数清单
 
@@ -80,6 +82,7 @@ export const GLOBAL_INDEX_DEFS: readonly GlobalIndexDef[] = [
   { secid: '112.B00Y', code: 'B00Y', name: '布伦特原油', region: 'commodities' },
   { secid: '171.US10Y', code: 'US10Y', name: '美国10年期国债收益率', region: 'commodities' },
   { secid: '100.UDI', code: 'UDI', name: '美元指数', region: 'commodities' },
+  ...SPOT_FX_INSTRUMENTS.map(({ secid, code, name }) => ({ secid, code, name, region: 'commodities' as const })),
 ]
 
 /**
@@ -246,6 +249,7 @@ export interface FetchGlobalIndicesOptions {
   region?: unknown
   /** 测试注入点；默认 data/http.ts 的 httpGetJson。 */
   fetchJson?: GlobalIndicesFetchJson
+  fetchText?: (url: string, signal?: AbortSignal) => Promise<string>
   timeoutMs?: number
   signal?: AbortSignal
   /** 毫秒时间源（测试固定时间/推进 TTL 用），默认 Date.now。 */
@@ -294,6 +298,7 @@ async function mapWithConcurrency<T, R>(
 
 interface RowLoadContext {
   fetchJson: GlobalIndicesFetchJson
+  fetchText?: FetchGlobalIndicesOptions['fetchText']
   timeoutMs: number
   signal?: AbortSignal
   now: () => number
@@ -308,7 +313,9 @@ async function loadGlobalIndexRow(
     const hit = rowCache.get(def.secid)
     if (hit && ctx.now() - hit.at < GLOBAL_INDICES_CACHE_TTL_MS) {
       const row = cloneRow(hit.row)
-      row.meta = globalQuoteMeta(def.secid, row.asOf, row.fetchedAt, ctx.now(), row.source)
+      const pair = exactSpotFx(def.secid)
+      row.meta = pair ? spotFxQuoteMeta(pair, row.asOf, row.fetchedAt ?? null, ctx.now(), row.source)
+        : globalQuoteMeta(def.secid, row.asOf, row.fetchedAt, ctx.now(), row.source)
       return { row, cached: true, at: hit.at }
     }
   }
@@ -322,15 +329,32 @@ async function loadGlobalIndexRow(
 
   const requestAt = ctx.now()
   const request = (async () => {
-    const payload = await ctx.fetchJson(
-      EM_GLOBAL_INDEX_URL,
-      { secid: def.secid, fltt: 2, invt: 2, fields: EM_GLOBAL_INDEX_FIELDS },
-      { timeoutMs: ctx.timeoutMs, signal: ctx.signal },
-    )
-    const row = parseGlobalIndexQuote(def, payload)
+    const pair = exactSpotFx(def.secid)
+    let row: GlobalIndexRow
+    if (pair) {
+      const result = await fetchGlobalQuote(def.secid, {
+        now: ctx.now, cache: new Map(), signal: ctx.signal, fetchText: ctx.fetchText,
+        fetchJson: url => {
+          const parsed = new URL(url)
+          return ctx.fetchJson(`${parsed.origin}${parsed.pathname}`, Object.fromEntries(parsed.searchParams), { timeoutMs: ctx.timeoutMs, signal: ctx.signal })
+        },
+      })
+      const q = result.quote
+      if (!result.ok || !q) throw new Error(result.error ?? `${pair.name}不可用`)
+      row = { ...def, price: q.price, changePct: q.changePct, change: q.change, asOf: q.asOf ?? null,
+        fetchedAt: q.fetchedAt, meta: q.meta, source: q.source }
+    } else {
+      const payload = await ctx.fetchJson(
+        EM_GLOBAL_INDEX_URL,
+        { secid: def.secid, fltt: 2, invt: 2, fields: EM_GLOBAL_INDEX_FIELDS },
+        { timeoutMs: ctx.timeoutMs, signal: ctx.signal },
+      )
+      row = parseGlobalIndexQuote(def, payload)
+      const fetched = ctx.now()
+      row.fetchedAt = new Date(fetched).toISOString()
+      row.meta = globalQuoteMeta(def.secid, row.asOf, row.fetchedAt, fetched, row.source)
+    }
     const completedAt = ctx.now()
-    row.fetchedAt = new Date(completedAt).toISOString()
-    row.meta = globalQuoteMeta(def.secid, row.asOf, row.fetchedAt, completedAt, row.source)
     // 只有「成功且有点位」的行才缓存；请求异常/空 data/无价行下次重试。
     if (ctx.cache && row.price !== null) rowCache.set(def.secid, { at: completedAt, row: cloneRow(row) })
     return row
@@ -374,6 +398,7 @@ export async function fetchGlobalIndices(options: FetchGlobalIndicesOptions = {}
   const defs = globalIndicesForRegion(region)
   const ctx: RowLoadContext = {
     fetchJson: options.fetchJson ?? httpGetJson,
+    fetchText: options.fetchText,
     timeoutMs: clampTimeout(options.timeoutMs),
     signal: options.signal,
     now,

@@ -17,6 +17,7 @@ import { discoverLinks, isNavigationTitle, pageTitleOf } from './extract.js'
 import { fetchPolicyDocument, hostAllowed, sha256Hex, type FetchOptions } from './fetch.js'
 import type { PolicyDocType } from './types.js'
 import { decodeBody } from './extract.js'
+import { parsePublicPolicyListing, publicListKind } from './public-lists.js'
 
 export type AttachmentKind = 'pdf' | 'xls' | 'xlsx' | 'csv' | 'doc' | 'docx' | 'zip' | 'other'
 

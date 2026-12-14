@@ -20,6 +20,7 @@ import { dossierToolResult } from './dossier-data.js'
 import { registerIntradayTools } from './intraday.js'
 import { registerTeamTools } from './team.js'
 import { registerMetricTools } from './metrics.js'
+import { registerMorningBriefTool } from './morning-brief.js'
 import { fetchStrategyExperiment } from '../strategy/lab-service.js'
 import { reviewStrategyEnvironment } from '../strategy/lab.js'
 import { evaluatePortfolioPolicy, type PortfolioPolicyInput } from '../strategy/portfolio-policy.js'
@@ -63,6 +64,7 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
   registerIntradayTools(ctx, finance)
   registerTeamTools(ctx)
   registerMetricTools(ctx)
+  registerMorningBriefTool(ctx, finance)
 
   // 个股深度档案：一次调用拿到该标的的行情外全部维度（研究/资金/股东/风险/资讯/产业链，
   // A 股另有东财公司事件明细与全球财务；口径/时点随 section 返回）。
@@ -794,7 +796,7 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'get_global_quote',
-    description: '海外个股/指数/黄金等最新行情（东方财富 secid，如美股 105.NVDA、黄金 101.GC00Y、日股 176.7203）。先用 search_symbol 拿到 secid，再查；价格与涨跌幅已按源口径，缺失为 null，不补 0。只返回行情事实，不含该市场完整档案。',
+    description: '跨市场报价：支持东方财富 secid（如 105.NVDA、100.N225、101.GC00Y）及 USD/CNY、USD/JPY。外汇按现汇口径，不用离岸人民币/中间价冒充在岸价；字段带来源和实际时点。缺失不补 0。',
     parameters: {
       secid: { type: 'string', required: true, description: '东财 secid，如 105.NVDA / 101.GC00Y / 176.7203' },
     },
@@ -806,7 +808,7 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'get_global_kline',
-    description: '海外个股/指数/黄金等日K线（东方财富 secid）。返回 date/open/high/low/close/volume 升序，价格不除权处理（fqt=1 前复权）；缺失或空数据明确 error，不补 0。用于看英伟达、美股指数、黄金等近期走势。',
+    description: '全球品种日K线。支持东方财富 secid（含日经225 100.N225）及 USD/CNY、USD/JPY；指定品种有同身份备用行情源。按交易日升序，缺失不补 0，来源、复权和成交量口径以回执为准。',
     parameters: {
       secid: { type: 'string', required: true, description: '东财 secid，如 105.NVDA / 100.SPX / 101.GC00Y' },
       limit: { type: 'number', description: '返回最近多少根日K（1-500，默认 120）' },
@@ -831,6 +833,9 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
     { secid: '102.CL00Y', label: 'NYMEX原油' },
     { secid: '171.US10Y', label: '美国10年期国债收益率' },
     { secid: '100.UDI', label: '美元指数' },
+    { secid: '100.N225', label: '日经225' },
+    { secid: '119.USDCNY', label: '美元兑在岸人民币' },
+    { secid: '119.USDJPY', label: '美元兑日元' },
   ]
   ctx.tools.register(defineTool({
     name: 'get_global_market_snapshot',
@@ -843,7 +848,7 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
         if (res.ok && res.quote) {
           const q = res.quote
           return { secid: item.secid, label: item.label, ok: true, price: q.price, changePct: q.changePct, change: q.change,
-            asOf: q.asOf ?? null, fetchedAt: q.fetchedAt, source: 'eastmoney-push2',
+            asOf: q.asOf ?? null, fetchedAt: q.fetchedAt, source: q.source,
             quoteStatus: q.meta.quoteStatus, marketState: q.meta.marketState, meta: q.meta }
         }
         // 东财整条链挂掉时不要让海外全景一起消失：回落到新浪/腾讯（它们与东财独立）。
@@ -855,13 +860,14 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
               note: `东财不可用（${res.error ?? 'unknown'}），已回落备用源` }
           : { secid: item.secid, label: item.label, ok: false, price: null, changePct: null, change: null, error: res.error ?? '不可用' }
       }))
-      const degraded = results.filter(row => row.ok && 'note' in row).length
+      const sources = [...new Set(results.flatMap(row => row.ok && 'source' in row && row.source ? [row.source] : []))]
+      const degraded = results.filter(row => row.ok && 'source' in row && row.source !== 'eastmoney-push2').length
       const failed = results.filter(row => !row.ok).length
       const statuses = results.flatMap(row => row.ok && 'quoteStatus' in row ? [row.quoteStatus] : [])
       const staleRows = results.filter(row => row.ok && 'meta' in row && row.meta && row.meta.stale !== 'fresh').map(row => row.label)
       return asJson({
-        ok: true, at: new Date().toISOString(),
-        source: degraded ? 'eastmoney + 备用源' : 'eastmoney-push2',
+        ok: failed < results.length, at: new Date().toISOString(),
+        source: sources.join(' + ') || null, sources,
         ...(degraded ? { degraded } : {}),
         ...(failed ? { failed } : {}),
         quoteStatus: { intraday: statuses.filter(s => s === 'intraday').length, latestClose: statuses.filter(s => s === 'latest-close').length,
@@ -891,7 +897,7 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'list_cn_datasets',
-    description: '列出中国免费数据集注册表（AKShare 桥）：dataset id、来源、单位、频率、是否可用、不可用原因、必填参数。做中国宏观/财务/基金/债券研究前先查这里，避免调用不存在的接口。',
+    description: '列出中国公开数据集：独立官方/公共 HTTPS 适配器和可选 AKShare 桥，含 id、来源、单位、频率和参数。目录已接入不代表上游每次可用，取数回执为准。',
     parameters: {},
     output: jsonOut,
     async execute() {
@@ -907,14 +913,14 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
 
   ctx.tools.register(defineTool({
     name: 'get_cn_dataset',
-    description: '获取一个中国免费数据集（AKShare）。dataset 用 list_cn_datasets 返回的 id；params 按该数据集必填参数传。返回 rows/unit/as_of(最新统计期)/fetched_at/source/source_url/warnings；缺失为 null 不补 0，不可用数据集明确报错。研究用途，数据不得再分发。',
+    description: '取中国公开数据集。先 list_cn_datasets 核对参数。返回 rows/unit/asOf（数据时点）/fetchedAt/source/sourceUrl/warnings。不把缺失补 0，不把当月、累计、存量或全日成交混用。仅供研究。',
     parameters: {
       dataset: { type: 'string', required: true, description: '数据集 id，如 CN_MACRO_CPI / CN_A_SHARE_DAILY / CN_FUND_NAV' },
       params: { type: 'string', description: '可选 JSON 字符串，如 {"symbol":"600519","start_date":"2026-11-01","end_date":"2026-11-17"}' },
       limit: { type: 'number', description: '最多返回最近多少行（从最新期截取）' },
     },
     output: jsonOut,
-    async execute(args) {
+    async execute(args, exec) {
       let params: Record<string, string | number> | undefined
       if (typeof args.params === 'string' && args.params.trim()) {
         try { params = JSON.parse(args.params) as Record<string, string | number> } catch { return asJson({ ok: false, error: 'params 不是合法 JSON' }) }
@@ -922,7 +928,7 @@ export function registerTools(ctx: Context, finance: FinanceDataService, store: 
         params = args.params as Record<string, string | number>
       }
       const limit = args.limit === undefined ? undefined : Number(args.limit)
-      return asJson(await fetchCnDataset(String(args.dataset ?? ''), { params, ...(limit ? { limit } : {}) }))
+      return asJson(await fetchCnDataset(String(args.dataset ?? ''), { params, ...(limit !== undefined ? { limit } : {}), signal: exec.signal }))
     },
   }))
 

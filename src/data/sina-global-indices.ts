@@ -13,6 +13,7 @@
 
 import { httpGetJson, httpGetText } from './http.js'
 import { globalQuoteMeta, globalSourceTime } from './metric.js'
+import { exactSpotFx, parseSinaSpotFxFields, SPOT_FX_INSTRUMENTS, SINA_SPOT_FX_SOURCE, spotFxQuoteMeta } from './exact-global-instruments.js'
 import {
   GLOBAL_INDICES_TIMEOUT_MS,
   GLOBAL_INDEX_DEFS,
@@ -51,6 +52,7 @@ export const SINA_SYMBOL_BY_SECID: Readonly<Record<string, string>> = {
   '102.CL00Y': 'hf_CL',
   '112.B00Y': 'hf_OIL',
   '100.UDI': 'DINIW',
+  ...Object.fromEntries(SPOT_FX_INSTRUMENTS.map(pair => [pair.secid, pair.sinaSymbol])),
 }
 
 /** 解析 `var hq_str_symbol="a,b,c";` 为 [{ symbol, fields }]；空值行保留（fields=[]）。 */
@@ -189,7 +191,24 @@ export function buildSinaGlobalRows(text: string, defs: readonly GlobalIndexDef[
       rows.push({ secid: def.secid, code: def.code, name: def.name, region: def.region, price: null, changePct: null, change: null, asOf: null, source: SINA_GLOBAL_SOURCE, error: '新浪无此品种（需其他来源）' })
       continue
     }
-    const parsed = parseSinaQuote(symbol, bySymbol.get(symbol) ?? [])
+    const pair = exactSpotFx(def.secid)
+    const fields = bySymbol.get(symbol) ?? []
+    if (pair) {
+      try {
+        const q = parseSinaSpotFxFields(pair, fields)
+        const now = Date.parse(at)
+        const age = now - Date.parse(q.asOf)
+        if (!Number.isFinite(age) || age < 0 || age > 7 * 86400_000) throw new Error(`即期汇率源时间不可用（${q.asOf}）`)
+        rows.push({ ...def, price: q.price, changePct: q.changePct, change: q.change, asOf: q.asOf, source: SINA_SPOT_FX_SOURCE,
+          fetchedAt: at, meta: spotFxQuoteMeta(pair, q.asOf, at, now, SINA_SPOT_FX_SOURCE) })
+      } catch (err) {
+        failed++
+        rows.push({ ...def, price: null, changePct: null, change: null, asOf: null, source: SINA_SPOT_FX_SOURCE,
+          error: err instanceof Error ? err.message : String(err) })
+      }
+      continue
+    }
+    const parsed = parseSinaQuote(symbol, fields)
     if (!parsed || parsed.price === null) {
       failed++
       rows.push({ secid: def.secid, code: def.code, name: def.name, region: def.region, price: null, changePct: null, change: null, asOf: null, source: SINA_GLOBAL_SOURCE, error: `新浪 ${symbol} 未返回价格` })
@@ -216,7 +235,7 @@ export function buildSinaGlobalRows(text: string, defs: readonly GlobalIndexDef[
       ...(parsed.derivedFrom ? { derivedFrom: parsed.derivedFrom } : {}),
     })
   }
-  return { rows: rows.map(row => ({ ...row, fetchedAt: at, meta: globalQuoteMeta(row.secid, row.asOf, at, Date.parse(at), row.source) })), failed }
+  return { rows: rows.map(row => ({ ...row, fetchedAt: at, meta: row.meta ?? globalQuoteMeta(row.secid, row.asOf, at, Date.parse(at), row.source) })), failed }
 }
 
 /**

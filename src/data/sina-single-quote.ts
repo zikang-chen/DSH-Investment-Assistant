@@ -24,12 +24,14 @@ export async function fetchSinaGlobalQuote(secid: string, options: {
 } = {}): Promise<SinaSingleQuote | null> {
   const symbol = SINA_SYMBOL_BY_SECID[secid]
   if (!symbol) return null
-  const fetchedAt = new Date(options.now ?? Date.now()).toISOString()
   try {
-    const text = await httpGetText(`${SINA_GLOBAL_URL}${symbol}`, {}, {
+    const url = `${SINA_GLOBAL_URL}${symbol}`
+    const text = options.fetchText ? await options.fetchText(url, options.signal) : await httpGetText(url, {}, {
       timeoutMs: 12_000, referer: SINA_GLOBAL_REFERER, encoding: 'gbk',
       ...(options.signal ? { signal: options.signal } : {}),
     })
+    // Time the completed source request, not entry to this function or a cache read.
+    const fetchedAt = new Date(options.now ?? Date.now()).toISOString()
     const row = parseSinaLines(text).find((line) => line.symbol === symbol)
     if (!row) return null
     const parsed = parseSinaQuote(symbol, row.fields)
@@ -37,9 +39,9 @@ export async function fetchSinaGlobalQuote(secid: string, options: {
     const now = options.now ?? Date.now()
     if (parsed.asOf) {
       const age = now - Date.parse(parsed.asOf)
-      if (!Number.isFinite(age) || age > 7 * 86_400_000 || age < -86_400_000) return null
+      if (!Number.isFinite(age) || age > 7 * 86_400_000 || age < 0) return null
     }
     return { price: parsed.price, change: parsed.change, changePct: parsed.changePct, asOf: parsed.asOf, fetchedAt,
-      meta: globalQuoteMeta(secid, parsed.asOf, fetchedAt, now, 'sina-global-indices'), source: 'sina' }
+      meta: globalQuoteMeta(secid, parsed.asOf, fetchedAt, now, 'sina'), source: 'sina' }
   } catch { return null }
 }

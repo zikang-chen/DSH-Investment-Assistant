@@ -1,5 +1,6 @@
 import type { Capability, ProviderFn } from '../types.js'
 import { parseMarkdownTables, runWestock, toWestockSymbol } from './westock.js'
+import { normalizeWestockEtfOverviewRow } from './etf-overview.js'
 
 /**
  * WeStock CLI 能力目录（表驱动）。
@@ -718,8 +719,11 @@ function specProvider(spec: WestockSpec): ProviderFn {
           : `westock ${spec.id}: empty result`,
       )
     }
-    if (spec.rawOutput) return { rows, data: { rows, text: stdout.trim().slice(0, 20_000) }, sampleKeys: Object.keys(rows[0]!) }
-    return { rows, data: rows, sampleKeys: Object.keys(rows[0]!) }
+    // ETF 概览的规模变动/成交占位 0 是「未填充」而非真实不变：归为 null 并保留 raw 明细。
+    const clean = spec.id === 'ws_etf_overview' ? rows.map((row) => normalizeWestockEtfOverviewRow(row as Record<string, string>)) : rows
+    const typed = clean as unknown as Array<Record<string, unknown>>
+    if (spec.rawOutput) return { rows: typed, data: { rows: typed, text: stdout.trim().slice(0, 20_000) }, sampleKeys: Object.keys(typed[0]!) }
+    return { rows: typed, data: typed, sampleKeys: Object.keys(typed[0]!) }
   }
 }
 

@@ -6,6 +6,8 @@ import { promisify } from 'node:util'
 import type { Logger } from '../log.js'
 import type { KlineBar, ProviderContext, SearchResult, StockInfo, StockQuote, SymbolMatch } from '../types.js'
 import { normalizeCode, stripMarketSuffix } from './http.js'
+import { exactSpotFxAlias } from './exact-global-instruments.js'
+import { isMainlandEtf, normalizeWestockEtfOverviewRow, normalizeWestockEtfQuoteRow } from './etf-overview.js'
 
 /**
  * WeStock (腾讯自选股) CLI adapter.
@@ -289,7 +291,16 @@ export async function westockStatus(): Promise<WestockStatus> {
 
 // ---- capability: quote (A股 / 港股 / 美股) ----
 
-function rowToQuote(row: Record<string, string>): StockQuote {
+export function rowToQuote(row: Record<string, string>): StockQuote {
+  if (isMainlandEtf(row.code ?? row.symbol)) {
+    const normalized = normalizeWestockEtfQuoteRow(row)
+    return {
+      ...normalized,
+      code: fromWestockSymbol(row.code ?? row.symbol ?? ''), name: row.name || undefined, price: num(row.price),
+      change: num(normalized.change), changePercent: num(normalized.change_percent),
+      asOf: typeof normalized.asOf === 'string' ? normalized.asOf : undefined, raw: { ...row },
+    }
+  }
   return {
     code: fromWestockSymbol(row.code ?? row.symbol ?? ''),
     name: row.name || undefined,
@@ -306,7 +317,8 @@ async function westockQuote(args: Record<string, unknown>, ctx: ProviderContext,
   const rows = firstTable(stdout)
   if (!rows.length) throw new Error(`westock quote ${symbol}: empty result`)
   const quote = rowToQuote(rows[0]!)
-  return { rows, data: quote, sampleKeys: Object.keys(rows[0]!) }
+  const normalizedRows = rows.map(normalizeWestockEtfQuoteRow)
+  return { rows: normalizedRows, data: quote, sampleKeys: Object.keys(normalizedRows[0]!) }
 }
 
 /**
@@ -401,6 +413,11 @@ export interface WestockSearchRow {
 async function westockSearch(args: Record<string, unknown>, ctx: ProviderContext) {
   const keyword = String(args.query ?? args.keyword ?? '').trim()
   if (!keyword) throw new Error('westock search: empty keyword')
+  const pair = exactSpotFxAlias(keyword)
+  if (pair) {
+    const match = { code: pair.code, secid: pair.secid, name: pair.name, market: '外汇', type: 'spot-fx' }
+    return { rows: [match], data: [match], sampleKeys: Object.keys(match) }
+  }
   const { stdout } = await runWestock(['search', keyword, '--limit', String(Math.min(Math.max(Number(args.limit ?? 10), 1), 50))], ctx)
   const tables = parseMarkdownTables(stdout)
   const matches: WestockSearchRow[] = []
@@ -608,8 +625,8 @@ export class WestockRawError extends Error {
 
 export interface WestockRawResult {
   argv: string[]
-  /** 解析出的表格行（可能为空，例如纯文本输出）。 */
-  rows: Array<Record<string, string>>
+  /** 解析出的表格行（可能为空）；ETF 成交、规模占位字段已归一。 */
+  rows: Array<Record<string, unknown>>
   /** 原始 Markdown/文本输出（截断到 20KB，避免撑爆上下文）。 */
   text: string
   tables: number

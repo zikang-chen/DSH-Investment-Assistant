@@ -13,6 +13,7 @@ import { bodyQuality } from './body-quality.js'
 export { bodyQuality } from './body-quality.js'
 import {
   fetchPolicyDocument,
+  hostAllowed,
   sha256Hex,
   type FetchOptions,
 } from './fetch.js'
@@ -27,6 +28,8 @@ import {
   parseFeed,
   type DiscoveredLink,
 } from './extract.js'
+import { isAccessControlPage } from './browser-render.js'
+import { parsePublicPolicyListing, publicListKind, publicPolicyArticle, validPolicyDay } from './public-lists.js'
 import type { PolicyStore, UpsertAction } from './store.js'
 import {
   isoDay,
@@ -81,6 +84,16 @@ export interface CollectRunResult {
   duplicate: number
   failed: number
   results: CollectOneResult[]
+  discovery?: {
+    status: 'found' | 'no_eligible_candidates' | 'empty' | 'manual_only' | 'discovery_failed'
+    pages: string[]
+    candidates: number
+    known: number
+    older: number
+    eligible: number
+    hasMorePages: boolean
+    warnings: string[]
+  }
 }
 
 function fetchOptions(deps: CollectDeps): FetchOptions {
@@ -141,13 +154,18 @@ export async function collectOne(deps: CollectDeps, input: CollectOneInput, runt
       title = title || path.basename(new URL(res.url).pathname, '.pdf')
     } else if (kind === 'html') {
       const html = decodeBody(res.buffer, res.contentType)
+      if (isAccessControlPage(html)) return { url: input.url, ok: false, parseStatus: 'parse_failed', error: '访问受限：未读取或保存正文' }
       const meta = extractHtmlMeta(html, input.titleHint ?? '')
       const cleaned = cleanArticleParagraphs(splitParagraphs(htmlToText(html)))
       paragraphs = cleaned.paragraphs
       // Keep `text` and `paragraphs` in sync; the untouched page lives in the snapshot.
       text = paragraphs.join('\n\n')
       title = cleanTitle(meta.title || title, new URL(res.url).pathname)
-      publishedAt = isoDay(meta.publishedAt) || publishedAt
+      const knownSite = publicPolicyArticle(res.url)
+      const visibleDate = knownSite ? /(?:发布时间|发布日期)[：:]\s*(\d{4}[-/年]\d{1,2}[-/月]\d{1,2})/.exec(html)?.[1] : undefined
+      // The MIIT <meta name="PubDate"> can report a later CMS rebuild date.
+      publishedAt = knownSite ? validPolicyDay(visibleDate ?? '') || publishedAt || validPolicyDay(meta.publishedAt)
+        : isoDay(meta.publishedAt) || publishedAt
       documentNumber = meta.documentNumber
       issuer = issuer || meta.issuer
     } else if (kind === 'text') {
@@ -201,17 +219,50 @@ export async function collectOne(deps: CollectDeps, input: CollectOneInput, runt
   }
 }
 
-/** Discover candidate documents on one index page / feed. */
-export async function discoverFromSource(deps: CollectDeps, source: PolicySource): Promise<DiscoveredLink[]> {
-  if (!source.url || source.kind === 'manual') return []
-  const res = await fetchPolicyDocument(source.url, fetchOptions(deps))
+async function discoverPage(deps: CollectDeps, source: PolicySource, url: string, runtime: CollectOneRuntime) {
+  // Scope redirects and discovered links to this particular source, not the
+  // union of all unrelated allowlisted hosts.
+  const hosts = deps.hosts.filter((host) => source.hosts.includes(host))
+  if (!hostAllowed(url, hosts) || deps.validateUrl?.(url) === false) throw new Error(`列表链接不在来源范围内：${url}`)
+  const res = await (runtime.fetch ?? fetchPolicyDocument)(url, { ...fetchOptions(deps), hosts })
+  if (!hostAllowed(res.url, hosts) || deps.validateUrl?.(res.url) === false) throw new Error(`列表重定向不在来源范围内：${res.url}`)
   const body = decodeBody(res.buffer, res.contentType)
-  if (source.kind === 'rss') return parseFeed(body)
-  return discoverLinks(body, res.url, source.linkPattern)
+  if (isAccessControlPage(body)) throw new Error('列表访问受限（登录、验证码或拒绝页面），未尝试绕过')
+  const kind = source.kind === 'list' ? publicListKind(res.url) : undefined
+  const picked = kind ? parsePublicPolicyListing(body, res.url, kind) : undefined
+  let links: DiscoveredLink[]
+  if (picked) links = picked.links
+  else if (source.kind === 'rss') {
+    const feed = body.replace(/<!--[\s\S]*?-->/g, '').trim().replace(/^<\?xml[^>]*\?>\s*/i, '')
+    if (!/^<(?:rss|feed)\b/i.test(feed) || !/<\/(?:rss|feed)>\s*$/i.test(feed)) throw new Error('响应不是可核验的 RSS/Atom 文档')
+    links = parseFeed(feed)
+    if (!links.length && /<(?:item|entry)\b/i.test(feed)) throw new Error('RSS/Atom 有条目但未解析出标题和链接，无法判定是否为空')
+  } else links = discoverLinks(body, res.url, source.linkPattern)
+  const matches = source.linkPattern && kind ? new RegExp(source.linkPattern, 'i') : undefined
+  const accepted: DiscoveredLink[] = []
+  for (const link of links) {
+    if (!hostAllowed(link.url, hosts) || deps.validateUrl?.(link.url) === false || isNavigationTitle(link.title) || (matches && !matches.test(link.url))) continue
+    accepted.push(link)
+  }
+  if (!accepted.length && (links.length > 0 || (picked?.expectsLinks && !picked.next) || (!picked && source.kind === 'list'))) {
+    throw new Error('列表未解析出可采集的同站政策链接：可能为脚本壳、栏目结构变化或链接超出范围，不等同于零条新政策')
+  }
+  return { url: res.url, links: accepted, next: picked?.next }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
+/** Discover candidate documents on one index page / feed without storage writes. */
+export async function discoverFromSource(deps: CollectDeps, source: PolicySource, runtime: CollectOneRuntime = {}): Promise<DiscoveredLink[]> {
+  if (!source.url || source.kind === 'manual') return []
+  return (await discoverPage(deps, source, source.url, runtime)).links
+}
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  await new Promise<void>((resolve, reject) => {
+    const abort = (): void => { clearTimeout(timer); reject(signal?.reason) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve() }, Math.max(0, ms))
+    signal?.addEventListener('abort', abort, { once: true })
+  })
 }
 
 export interface CollectSourceOptions {
@@ -219,66 +270,104 @@ export interface CollectSourceOptions {
   limit?: number
   /** Override the per-source request gap. */
   gapMs?: number
-  /** Cap on total waiting inside one run (default 12s) so a tool call stays responsive. */
+  /** Cap on total waiting inside one run (default 25s) so a tool call stays responsive. */
   maxWaitMs?: number
   /** Skip items older than this many days (default 45; 0 disables the filter). */
   maxAgeDays?: number
+  /** Bounded listing pages for sources with verified pagination (default 3). */
+  maxPages?: number
+  /** Inspect the list without fetching bodies or touching the store beyond URL lookups. */
+  dryRun?: boolean
 }
 
 /** Collect every new document listed by one source, newest first. */
-export async function collectSource(deps: CollectDeps, source: PolicySource, opts: CollectSourceOptions = {}): Promise<CollectRunResult> {
+export async function collectSource(deps: CollectDeps, source: PolicySource, opts: CollectSourceOptions = {}, runtime: CollectOneRuntime = {}): Promise<CollectRunResult> {
   const runAt = new Date().toISOString()
-  const limit = Math.max(1, Math.min(30, opts.limit ?? 8))
-  const gapMs = opts.gapMs ?? source.minIntervalSec * 1000
-  const maxWaitMs = opts.maxWaitMs ?? 12_000
+  const limit = Math.max(1, Math.min(30, Math.floor(opts.limit ?? 8)))
+  const gapMs = Math.max(0, opts.gapMs ?? source.minIntervalSec * 1000)
+  const maxWaitMs = Math.max(0, opts.maxWaitMs ?? 25_000)
+  const maxPages = Math.max(1, Math.min(10, Math.floor(opts.maxPages ?? 3)))
   const maxAgeDays = opts.maxAgeDays ?? 45
   const results: CollectOneResult[] = []
-  let links: DiscoveredLink[]
-  try {
-    links = await discoverFromSource(deps, source)
-  } catch (err) {
-    return {
-      runAt,
-      added: 0,
-      updated: 0,
-      duplicate: 0,
-      failed: 1,
-      results: [{ url: source.url ?? source.id, ok: false, error: err instanceof Error ? err.message : String(err) }],
+  const discovery: NonNullable<CollectRunResult['discovery']> = {
+    status: 'empty', pages: [], candidates: 0, known: 0, older: 0, eligible: 0, hasMorePages: false, warnings: [],
+  }
+  const finish = (): CollectRunResult => ({ ...summarize(runAt, results), discovery })
+  if (source.kind === 'manual') {
+    discovery.status = 'manual_only'
+    results.push({ url: source.url ?? source.id, ok: false, error: `该来源只支持手工导入具体正文链接；${source.note ?? '请使用 policy_import'}` })
+    return finish()
+  }
+  if (!source.url) {
+    discovery.status = 'discovery_failed'
+    results.push({ url: source.id, ok: false, error: '该来源没有配置列表地址' })
+    return finish()
+  }
+  const cutoff = maxAgeDays > 0 ? Date.now() - maxAgeDays * 86_400_000 : 0
+  const fresh: DiscoveredLink[] = []
+  const seen = new Set<string>()
+  let next: string | undefined = source.url
+  let waited = 0
+  const pace = async (): Promise<boolean> => {
+    if (waited + gapMs > maxWaitMs) return false
+    waited += gapMs
+    if (gapMs) await sleep(gapMs, deps.signal)
+    return true
+  }
+  while (next && discovery.pages.length < maxPages && fresh.length < limit) {
+    const url: string = next
+    try {
+      checkActive(deps)
+      if (discovery.pages.length > 0 && !await pace()) break
+      discovery.pages.push(url)
+      const page = await discoverPage(deps, source, url, runtime)
+      if (!discovery.pages.includes(page.url)) discovery.pages[discovery.pages.length - 1] = page.url
+      next = page.next
+      for (const link of page.links) {
+        if (seen.has(link.url)) continue
+        seen.add(link.url)
+        if (deps.store.findByUrl(link.url)) discovery.known++
+        else if (cutoff > 0 && link.publishedAt && Date.parse(link.publishedAt) < cutoff) discovery.older++
+        else fresh.push(link)
+      }
+      if (next && discovery.pages.includes(next)) throw new Error('列表翻页循环，已停止继续采集')
+    } catch (err) {
+      results.push({ url, ok: false, error: err instanceof Error ? err.message : String(err) })
+      discovery.status = 'discovery_failed'
+      next = undefined
+      break
     }
   }
-
-  // Newest first: feeds are not always ordered, and a 2 MB feed must not make
-  // us re-check last year's documents.
-  const cutoff = maxAgeDays > 0 ? Date.now() - maxAgeDays * 86_400_000 : 0
-  const fresh = links
-    .filter((link) => {
-      if (deps.store.findByUrl(link.url)) return false
-      if (cutoff > 0 && link.publishedAt) {
-        const at = Date.parse(link.publishedAt)
-        if (Number.isFinite(at) && at < cutoff) return false
-      }
-      return true
-    })
-    .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
-    .slice(0, limit)
-  let waited = 0
-  for (const [index, link] of fresh.entries()) {
-    if (index > 0 && waited < maxWaitMs) {
-      const wait = Math.min(gapMs, maxWaitMs - waited)
-      waited += wait
-      await sleep(wait)
+  discovery.candidates = seen.size
+  discovery.eligible = fresh.length
+  discovery.hasMorePages = !!next
+  if (next) discovery.warnings.push('未继续读取其余列表页；结果只代表已读取范围')
+  if (discovery.status !== 'discovery_failed') {
+    discovery.status = fresh.length ? 'found' : seen.size ? 'no_eligible_candidates' : next ? 'discovery_failed' : 'empty'
+    if (discovery.status === 'discovery_failed') results.push({ url: next ?? source.url, ok: false, error: '未在本次预算内读到实际列表，无法判定是否为空' })
+  }
+  const articleHosts = deps.hosts.filter((host) => source.hosts.includes(host))
+  for (const link of fresh.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)).slice(0, limit)) {
+    if (opts.dryRun) {
+      results.push({ url: link.url, ok: true, reason: `计划：${link.title}${link.publishedAt ? `（${link.publishedAt}）` : ''}` })
+      continue
     }
-    results.push(await collectOne(deps, {
+    if (deps.signal?.aborted) break
+    if (!await pace()) {
+      discovery.warnings.push('达到请求间隔等待上限；未尝试抓取其余正文，已采集结果不是完整列表')
+      break
+    }
+    results.push(await collectOne({ ...deps, hosts: articleHosts }, {
       url: link.url,
       sourceId: source.id,
       sourceClass: source.sourceClass,
       issuer: source.issuer,
-      docType: source.docType ?? 'other',
+      docType: source.id === 'gov-cn-policy' && new URL(link.url).pathname.startsWith('/zhengce/content/') ? 'state-council-doc' : source.docType ?? 'other',
       titleHint: link.title,
       publishedHint: link.publishedAt,
-    }))
+    }, runtime))
   }
-  return summarize(runAt, results)
+  return finish()
 }
 
 /** Collect explicit URLs (must still pass the allowlist). */

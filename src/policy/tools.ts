@@ -195,6 +195,7 @@ export function registerPolicyTools(ctx: Context, deps: PolicyToolDeps): void {
       source: { type: 'string', description: '来源 id（见 policy_sources），省略则采集所有已启用来源' },
       urls: { type: 'string', description: '逗号分隔的具体链接（必须在该来源允许的主机内）' },
       limit: { type: 'number', description: '每个来源最多抓取几篇新文档，默认 5' },
+      dry_run: { type: 'boolean', description: '检视列表候选而不抓正文、不入库；仅用于按来源采集' },
       docType: { type: 'string', enum: [...POLICY_DOC_TYPES], description: '显式链接导入时的文档类型，默认按来源推断' },
     },
     output: jsonOut,
@@ -202,7 +203,9 @@ export function registerPolicyTools(ctx: Context, deps: PolicyToolDeps): void {
       const runAt = new Date().toISOString()
       try {
         const urls = strList(args.urls)
+        const dryRun = args.dry_run === true
         if (urls.length > 0) {
+          if (dryRun) return asJson({ ok: false, error: 'dry_run 与显式 urls 不可同时使用；检查具体链接请使用 policy_collect_official 的 dry_run' })
           const source = args.source ? findSource(DEFAULT_POLICY_SOURCES, String(args.source)) : undefined
           const res = await collectUrls(collectDeps(exec?.signal), urls, {
             sourceId: source?.id ?? 'manual-url',
@@ -222,7 +225,7 @@ export function registerPolicyTools(ctx: Context, deps: PolicyToolDeps): void {
         const merged = { runAt, added: 0, updated: 0, duplicate: 0, failed: 0, sources: [] as unknown[] }
         const docs: PolicyDocument[] = []
         for (const source of sources) {
-          const res = await collectSource(collectDeps(exec?.signal), source, { limit })
+          const res = await collectSource(collectDeps(exec?.signal), source, { limit, dryRun })
           merged.added += res.added
           merged.updated += res.updated
           merged.duplicate += res.duplicate
@@ -237,13 +240,14 @@ export function registerPolicyTools(ctx: Context, deps: PolicyToolDeps): void {
             updated: res.updated,
             duplicate: res.duplicate,
             failed: res.failed,
-            results: res.results.map((r) => ({ url: r.url, ok: r.ok, action: r.action, error: r.error, doc: r.doc ? { id: r.doc.id, title: r.doc.title, version: r.doc.version } : undefined })),
+            discovery: res.discovery,
+            results: res.results.map((r) => ({ url: r.url, ok: r.ok, action: r.action, error: r.error, reason: r.reason, doc: r.doc ? { id: r.doc.id, title: r.doc.title, version: r.doc.version } : undefined })),
           })
           // One source failing is reported, not fatal for the rest.
         }
         const mirrored = await mirror(docs)
         if (merged.added + merged.updated > 0) notify('collect')
-        return asJson({ ok: merged.failed === 0, runAt: merged.runAt, added: merged.added, updated: merged.updated, duplicate: merged.duplicate, failed: merged.failed, ...mirrored, sources: merged.sources })
+        return asJson({ ok: merged.failed === 0, dryRun, runAt: merged.runAt, added: merged.added, updated: merged.updated, duplicate: merged.duplicate, failed: merged.failed, ...mirrored, sources: merged.sources })
       } catch (err) {
         return asJson({ ok: false, error: err instanceof Error ? err.message : String(err) })
       }
