@@ -58,7 +58,7 @@ export const DEFAULT_POLICY_SOURCES: PolicySource[] = [
     docType: 'other',
     enabled: false,
     minIntervalSec: 5,
-    note: '2026-12-14 实测：优先使用政策频道公开 HTML 的「最新政策」栏；需要更多时读取官方最新政策页明示的公开 JSON。只收同站政策原文，非全站覆盖。可指定来源手动采集，默认不扩展后台采集范围。',
+    note: '2026-12-14 实测：优先使用政策频道公开 HTML 的「最新政策」栏；需要更多时读取官方最新政策页明示的公开 JSON。只收同站政策原文，非全站覆盖。要闻（含中央经济工作会议通稿）在 gov.cn「要闻」列表，可用 policy_collect_official 指向该列表（页面自声明 JSON 或 CDP 渲染）。可指定来源手动采集，默认不扩展后台采集范围。',
   },
   {
     id: 'ndrc-policy',

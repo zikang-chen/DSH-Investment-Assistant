@@ -235,6 +235,8 @@ export function cleanArticleParagraphs(raw: string[], opts: { maxParagraphs?: nu
     const text = paragraph.trim()
     if (!text) continue
     if (CHROME_LINE.test(text.replace(/\s+/g, ''))) continue
+    if (/^https?:\/\/\S+$/i.test(text)) continue
+    if (/(?:ICP备|网站标识码|版权所有|主办单位|运行维护单位|京公网安备|中文域名|扫一扫在手机|使用帮助|网站地图|我要纠错|责任编辑|关于本网|网站声明|网站纠错|字号[:：])/.test(text)) continue
     if (/^(?:字体|分享到|打印本页|关闭窗口)[：:]?/.test(text)) continue
     if (text.length < 2) continue
     if (kept.length > 0 && kept[kept.length - 1] === text) continue

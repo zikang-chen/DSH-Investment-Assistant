@@ -132,6 +132,51 @@ export function extractArticleLinks(html: string, baseUrl: string, opts: { minLa
   return out
 }
 
+/**
+ * A script-rendered official list page often declares its data file inline, e.g.
+ * gov.cn `url:"./ZUIXINZHENGCE.json"` / `"./YAOWENLIEBIAO.json"`. Reading that
+ * same-origin JSON is a direct, documented data path — no browser needed and no
+ * access-control bypass.
+ */
+export function extractDeclaredJsonUrl(html: string, baseUrl: string): string | undefined {
+  for (const match of String(html ?? '').matchAll(/url\s*:\s*["']([^"']+\.json)["']/gi)) {
+    try {
+      const url = new URL(match[1]!, baseUrl)
+      url.hash = ''
+      if (/^https?:$/.test(url.protocol)) return url.toString()
+    } catch { /* not a valid relative URL */ }
+  }
+  return undefined
+}
+
+/** Parse a gov-style list JSON `[{TITLE,URL,DOCRELPUBTIME}]`; same-origin documents only. */
+export function parseDeclaredListJson(text: string, pageUrl: string): OfficialAnchor[] {
+  let data: unknown
+  try { data = JSON.parse(text) } catch { return [] }
+  if (!Array.isArray(data)) return []
+  const origin = new URL(pageUrl).origin
+  const out: OfficialAnchor[] = []
+  const seen = new Set<string>()
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const label = stripTags(String(row.TITLE ?? row.title ?? '')).trim()
+    const raw = String(row.URL ?? row.url ?? '').trim()
+    if (!label || !raw) continue
+    let abs: URL
+    try { abs = new URL(raw, pageUrl) } catch { continue }
+    if (abs.origin !== origin || !/^https?:$/.test(abs.protocol)) continue
+    if (/\.(pdf|xlsx?|csv|zip|docx?|jpg|png)$/i.test(abs.pathname)) continue
+    abs.hash = ''
+    const url = abs.toString()
+    if (seen.has(url)) continue
+    seen.add(url)
+    const rawDate = String(row.DOCRELPUBTIME ?? row.date ?? row.pubTime ?? '').trim()
+    out.push({ url, label, date: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : extractDate(abs.pathname) })
+  }
+  return out
+}
+
 /** Next-page links (下一页/下页/Next, or explicit page numbers). */
 export function extractNextPageUrls(html: string, baseUrl: string): string[] {
   const out: string[] = []
@@ -252,7 +297,14 @@ export async function collectOfficialPages(deps: CollectDeps, options: OfficialC
     // An allowlist is not permission to crawl every other official host.
     return url.origin === start.origin && url.pathname.startsWith(pathPrefix) && (!pattern || pattern.test(url.toString()))
   }
-  const canFetch = (target: string): boolean => target === start.toString() || inScope(target)
+  // Same-origin document URLs that this official page itself declared (its list JSON).
+  // These may live outside the list directory (e.g. /zhengce/content/...), so allow them
+  // explicitly while still requiring the same official origin.
+  const declaredUrls = new Set<string>()
+  const declaredOrigin = (target: string): boolean => {
+    try { return new URL(target).origin === start.origin && hostAllowed(target, deps.hosts) } catch { return false }
+  }
+  const canFetch = (target: string): boolean => target === start.toString() || inScope(target) || declaredUrls.has(target)
   const controller = new AbortController()
   const onAbort = (): void => controller.abort(deps.signal?.reason ?? new Error('已取消'))
   if (deps.signal?.aborted) onAbort()
@@ -308,7 +360,7 @@ export async function collectOfficialPages(deps: CollectDeps, options: OfficialC
   const reserve = (target: string): string | undefined => {
     const url = new URL(target); url.hash = ''
     const normalized = url.toString()
-    if (!inScope(normalized)) { countOutOfScope(normalized); return undefined }
+    if (!inScope(normalized) && !declaredUrls.has(normalized)) { countOutOfScope(normalized); return undefined }
     if (followed.has(normalized)) return normalized
     if (followed.size - 1 >= maxLinks) { skipped.overLinkBudget++; return undefined }
     followed.add(normalized)
@@ -357,7 +409,18 @@ export async function collectOfficialPages(deps: CollectDeps, options: OfficialC
         if (isAccessControlPage(html)) throw new Error('静态页面为登录/验证码/访问控制页面，不尝试浏览器绕过')
         let pageBase = res.url
         const staticLinks = extractArticleLinks(html, pageBase).length
-        if (options.renderJs && (looksScriptRendered(html) || staticLinks === 0)) {
+        // Prefer the page's own declared list JSON (static, same-origin) over browser rendering.
+        let declaredLinks: OfficialAnchor[] = []
+        const jsonUrl = extractDeclaredJsonUrl(html, pageBase)
+        if (jsonUrl && (canFetch(jsonUrl) || (jsonUrl.startsWith(`${start.origin}/`) && hostAllowed(jsonUrl, deps.hosts)))) {
+          try {
+            const jr = await fetchPage(jsonUrl)
+            declaredLinks = parseDeclaredListJson(decodeBody(jr.buffer, jr.contentType), pageBase)
+          } catch (err) {
+            result.errors.push(`列表数据文件读取失败：${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        if (declaredLinks.length === 0 && options.renderJs && (looksScriptRendered(html) || staticLinks === 0)) {
           if (renderedCount >= renderMaxPages) skipped.overRenderBudget++
           else {
             renderedCount++
@@ -376,12 +439,21 @@ export async function collectOfficialPages(deps: CollectDeps, options: OfficialC
         result.tables += extractTables(html).length
         for (const link of extractAnchors(html, pageBase)) if (link.url !== pageBase && !inScope(link.url)) countOutOfScope(link.url)
         const strictArticles = extractArticleLinks(html, pageBase)
-        const candidates = strictArticles.length === 0 && options.looseLinks !== false
-          ? discoverLinks(html, pageBase).filter((a) => !classifyAttachment(a.url) && !isNavigationTitle(a.title) && a.title.length >= 8)
-            .map((a) => ({ url: a.url, label: a.title, date: undefined }))
-          : strictArticles
+        const candidates = declaredLinks.length > 0
+          ? []
+          : strictArticles.length === 0 && options.looseLinks !== false
+            ? discoverLinks(html, pageBase).filter((a) => !classifyAttachment(a.url) && !isNavigationTitle(a.title) && a.title.length >= 8)
+              .map((a) => ({ url: a.url, label: a.title, date: undefined }))
+            : strictArticles
         for (const a of candidates) {
           if (a.url === pageUrl || isNavigationTitle(a.label) || !inWindow(a.date, options.from, options.to)) continue
+          const url = reserve(a.url)
+          if (url) articles.set(url, { ...a, url })
+        }
+        for (const a of declaredLinks) {
+          if (isNavigationTitle(a.label) || !inWindow(a.date, options.from, options.to)) continue
+          if (!declaredOrigin(a.url)) continue
+          declaredUrls.add(a.url)
           const url = reserve(a.url)
           if (url) articles.set(url, { ...a, url })
         }
@@ -391,7 +463,7 @@ export async function collectOfficialPages(deps: CollectDeps, options: OfficialC
           if (url && !visited.has(url) && !queue.includes(url)) queue.push(url)
         }
         const date = publicationDate(html, pageBase)
-        const looksLikeIndex = strictArticles.filter((a) => !isNavigationTitle(a.label)).length >= 4
+        const looksLikeIndex = strictArticles.filter((a) => !isNavigationTitle(a.label)).length >= 4 || declaredLinks.length >= 4
         const title = pageTitleOf(html)
         if (!looksLikeIndex && !isNavigationTitle(title ?? '') && (html.match(/<p\b/gi) ?? []).length >= 3 && attempts < maxDocs
           && !seenDoc.has(pageBase) && inWindow(date, options.from, options.to)) {
